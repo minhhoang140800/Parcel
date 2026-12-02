@@ -16,6 +16,9 @@ sealed partial class Parcel {
     string selectionAnchor;
     bool moving, settingsOpen;
     readonly Panel settingsPanel=new Panel();
+    readonly Panel guide=new Panel();
+    readonly Label guideText=new Label();
+    FlowLayoutPanel guideActions;
     readonly FlowLayoutPanel updateActions=new FlowLayoutPanel();
     bool searchWasVisible;
 
@@ -58,6 +61,16 @@ sealed partial class Parcel {
         body.Controls.Add(rows);
         settingsPanel.Dock=DockStyle.Fill;settingsPanel.Visible=false;
         body.Controls.Add(settingsPanel);
+        // Setup strip: shows the one manual step (loading the extension) and helper download progress.
+        guide.Dock=DockStyle.Top;guide.Height=104;guide.Visible=false;guide.BackColor=ColorTranslator.FromHtml("#FFF3EA");guide.Padding=new Padding(18,10,18,8);
+        guideText.Dock=DockStyle.Fill;guideText.ForeColor=Teal;
+        guideActions=new FlowLayoutPanel{Dock=DockStyle.Bottom,Height=38,WrapContents=false,Margin=Padding.Empty};
+        guideActions.Controls.Add(ActionButton("Copy chrome://extensions",()=>{Clipboard.SetText("chrome://extensions");ShowToast("Copied. Paste it in the Chrome address bar.");},Coral));
+        guideActions.Controls.Add(ActionButton("Copy extension folder",()=>{Clipboard.SetText(System.IO.Path.Combine(Root,"extension"));ShowToast("Copied. Paste it in the Load unpacked folder box.");},Peach));
+        guideActions.Controls.Add(ActionButton("Open folder",()=>System.Diagnostics.Process.Start("explorer.exe",Arg(System.IO.Path.Combine(Root,"extension"))),Peach));
+        guide.Controls.Add(guideText);guide.Controls.Add(guideActions);
+        body.Controls.Add(guide);
+        rows.BringToFront();settingsPanel.BringToFront();
         content.Controls.Add(body,0,3);
         var version=new Label{Text="Parcel "+typeof(Parcel).Assembly.GetName().Version.ToString(3),Dock=DockStyle.Bottom,
             Height=31,ForeColor=Color.DimGray,Padding=new Padding(15,0,0,0),TextAlign=ContentAlignment.MiddleLeft};
@@ -84,11 +97,21 @@ sealed partial class Parcel {
         }
     }
 
+    void UpdateGuide(){
+        bool setup=!extensionLoaded;
+        string helpers=helperBusy?(helperStatus??"Preparing video helpers")+"  ·  one-time download of yt-dlp, Deno and FFmpeg":null;
+        string text=setup?"Connect Parcel to Chrome (one time): open chrome://extensions, turn on Developer mode, click Load unpacked and choose the Parcel extension folder. Parcel links up by itself."
+            +(helpers!=null?Environment.NewLine+helpers:""):helpers;
+        guideActions.Visible=setup;
+        guide.Height=setup?(helpers!=null?122:104):40;
+        if(guideText.Text!=(text??""))guideText.Text=text??"";
+        guide.Visible=text!=null&&!settingsOpen;
+    }
     void Settings(){
         settingsOpen=!settingsOpen;
         if(settingsOpen){searchWasVisible=searchBox.Visible;searchBox.Hide();}
         else searchBox.Visible=searchWasVisible;
-        rows.Visible=!settingsOpen;
+        rows.Visible=!settingsOpen;UpdateGuide();
         settingsPanel.Visible=settingsOpen;
         if(settingsOpen)settingsPanel.BringToFront();
         UpdateSelection();

@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.3.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.3.1.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.3.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.3.1.0")]
 
 sealed class Job {
     public string Id {get;set;}
@@ -230,7 +230,7 @@ sealed partial class Parcel : Form {
         FormClosing+=(s,e)=>{if(!exiting&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Hide();return;}foreach(var r in active.Values){r.Pause=true;KillTree(r.Proc);}Save();tray.Dispose();};
         Resize+=(s,e)=>{if(WindowState==FormWindowState.Minimized)Hide();};
         if(hidden){WindowState=FormWindowState.Minimized;ShowInTaskbar=false;Shown+=(s,e)=>BeginInvoke(new Action(Hide));}
-        LoadJobs(); Draw(); timer.Interval=500; timer.Tick+=(s,e)=>Tick(); timer.Start();
+        LoadJobs(); Draw(); PrepareMachine(); timer.Interval=500; timer.Tick+=(s,e)=>Tick(); timer.Start();
     }
     static Button Button(string text,Action action,Color fill) {
         var b=new Button{Text=text,AutoSize=true,Height=34,FlatStyle=FlatStyle.Flat,BackColor=fill,ForeColor=Teal};
@@ -263,7 +263,7 @@ sealed partial class Parcel : Form {
     string Status(Job j){
         var parts=new List<string>();
         if(j.Status=="Downloading"){
-            if(j.Bytes==0&&j.Total<=0)parts.Add(j.Video?"Finding video":"Connecting");
+            if(j.Bytes==0&&j.Total<=0)parts.Add(j.Video&&helperBusy?"Waiting for video helpers":j.Video?"Finding video":"Connecting");
             if(j.Bytes>0||j.Total>0){
                 if(j.Bytes>0)parts.Add(SizeOf(j.Bytes)+(j.Total>0?" / "+SizeOf(j.Total):""));
                 else parts.Add(SizeOf(j.Total));
@@ -312,6 +312,8 @@ sealed partial class Parcel : Form {
         }
         if(changed)Draw();
         if(toast.Visible && DateTime.UtcNow>=toastUntil)toast.Visible=false;
+        CheckGuide();
+        if(helperBusy||guide.Visible)UpdateGuide();
         while(updateBlocked==0&&active.Count<Parallel()) {
             var job=jobs.FirstOrDefault(j=>j.Status=="Queued");
             if(job==null)break;
@@ -518,7 +520,7 @@ sealed partial class Parcel : Form {
     static void DeleteQuietly(string file){try{if(file!=null&&File.Exists(file))File.Delete(file);}catch(Exception){}}
     static int[] VideoHeights(string url,string page,string cookies,string agent){
         var tool=VideoTool("yt-dlp.exe");
-        if(!File.Exists(tool))throw new IOException("yt-dlp.exe is missing. Extract the complete Parcel release.");
+        if(!File.Exists(tool))throw new IOException("Parcel is still downloading its video helpers. Try again in a minute.");
         var args=new List<string>{"--ignore-config","--no-playlist","--socket-timeout","12","--retries","1","--skip-download","--dump-single-json","--no-warnings"};
         AddVideoRuntime(args);
         string cookieFile=AddBrowserContext(args,url,page,cookies,agent);
@@ -563,7 +565,7 @@ sealed partial class Parcel : Form {
     void Video(Run r) {
         var j=r.Job;
         string tool=Path.Combine(Root,"tools","yt-dlp.exe");
-        if(!File.Exists(tool))throw new IOException("yt-dlp.exe is missing. Extract the complete Parcel-Windows.zip, including the tools folder.");
+        WaitForHelpers(r);
         string ff=Path.Combine(Root,"tools","ffmpeg.exe");
         bool merge=File.Exists(ff);
         Log(j.Id,j.Height>0?"Requested resolution "+j.Height+"p":"Requested best available");
@@ -758,6 +760,7 @@ sealed partial class Parcel : Form {
             }
         } catch(Exception){}
     }
+    const string NoGitHub="no-gh";
     bool checkingUpdate, applyingUpdate;
     void CheckUpdate(){
         if(checkingUpdate||applyingUpdate)return;
@@ -777,11 +780,12 @@ sealed partial class Parcel : Form {
                     if(proc.ExitCode!=0){Log("UPDATE",errors.Result);throw new IOException("Could not check GitHub. Verify gh auth status.");}
                     tag=output.Result.Trim();
                 }
-            }catch(System.ComponentModel.Win32Exception){error="GitHub CLI is missing. Install it and run gh auth login.";}
+            }catch(System.ComponentModel.Win32Exception){error=NoGitHub;}
             catch(Exception e){error=e.Message;}
             try {BeginInvoke(new Action(()=>{
                 checkingUpdate=false;
                 Version version;
+                if(error==NoGitHub){UpdateVideoHelper("App updates come from a private GitHub repository. To update the app on this PC, extract the latest Parcel-Setup.zip over this folder.");return;}
                 if(error!=null){ShowUpdate(error,null);return;}
                 if(!Regex.IsMatch(tag??"",@"^v\d+\.\d+\.\d+$")||!Version.TryParse(tag.Substring(1)+".0",out version)){
                     ShowUpdate("GitHub returned an invalid version.",null);return;
@@ -805,7 +809,7 @@ sealed partial class Parcel : Form {
             bool approved=false;
             try {
                 string powershell=Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe");
-                var args="-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "+Arg(script)+" -StageFirst -WaitForProcess "+pid+" -ReleaseTag "+Arg(tag);
+                var args="-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "+Arg(script)+" -StageFirst -WaitForProcess "+pid+" -ReleaseTag "+Arg(tag);
                 var start=new ProcessStartInfo(powershell,args){
                     UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true};
                 using(var updater=Process.Start(start)){
@@ -988,9 +992,8 @@ sealed partial class Parcel : Form {
         if(raw==null)return;
         var ids=raw.Split(new[]{' ',',',';','\t','\r','\n'},StringSplitOptions.RemoveEmptyEntries).Select(x=>x.Trim()).Distinct().ToArray();
         if(ids.Length==0||ids.Any(id=>!Regex.IsMatch(id,"^[a-p]{32}$"))){MessageBox.Show("Invalid extension ID.","Parcel");return;}
-        string manifest=Path.Combine(Data,"host.json");
-        File.WriteAllText(manifest,Json.Serialize(new {name=Host,description="Parcel",path=Application.ExecutablePath,type="stdio",allowed_origins=ids.Select(id=>"chrome-extension://"+id+"/").ToArray()}));
-        foreach(var browser in BrowserKeys)using(var key=Registry.CurrentUser.CreateSubKey(browser+Host))key.SetValue("",manifest);
+        RegisterHost(ids);
+        extensionLoaded=true;UpdateGuide();
         MessageBox.Show("Browser connected. Reload the extension in chrome://extensions. Its popup shows Connected when the link works.","Parcel");
     }
 }

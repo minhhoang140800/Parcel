@@ -11,7 +11,7 @@ jobs:
         shell: pwsh
         run: |
           $compiler = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-          & $compiler /nologo /target:winexe /optimize+ /codepage:65001 /win32icon:Parcel.ico /out:Parcel.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:Microsoft.VisualBasic.dll /r:System.Security.dll Parcel.cs Surface.cs
+          & $compiler /nologo /target:winexe /optimize+ /codepage:65001 /win32icon:Parcel.ico /out:Parcel.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:Microsoft.VisualBasic.dll /r:System.Security.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll Parcel.cs Surface.cs Setup.cs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Validate Chrome extension
         shell: pwsh
@@ -67,12 +67,19 @@ jobs:
           ('v' + $version.Substring(0,$version.Length-2)) | Set-Content ReleaseTag.txt -Encoding ascii
           Compress-Archive -Path Parcel.exe,Update.ps1,extension,tools,README.md -DestinationPath Parcel-Windows.zip
           (Get-FileHash Parcel-Windows.zip -Algorithm SHA256).Hash | Set-Content Parcel-Windows.zip.sha256 -Encoding ascii
+          # Light package for new PCs: Parcel downloads yt-dlp, Deno and FFmpeg on first start.
+          $setup = Join-Path $env:RUNNER_TEMP 'Parcel'
+          New-Item -ItemType Directory $setup | Out-Null
+          Copy-Item Parcel.exe,Update.ps1,README.md,'HUONG DAN.txt' -Destination $setup
+          Copy-Item extension -Destination $setup -Recurse
+          Compress-Archive -Path $setup -DestinationPath Parcel-Setup.zip
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           name: Parcel-Release-Files
           path: |
             Parcel-Windows.zip*
+            Parcel-Setup.zip
             ReleaseTag.txt
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -92,5 +99,5 @@ jobs:
           $tag = (Get-Content ReleaseTag.txt -Raw).Trim()
           gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName
           if ($LASTEXITCODE -eq 0) { exit 0 }
-          gh release create $tag Parcel-Windows.zip Parcel-Windows.zip.sha256 --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --generate-notes
+          gh release create $tag Parcel-Setup.zip Parcel-Windows.zip Parcel-Windows.zip.sha256 --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --generate-notes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

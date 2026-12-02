@@ -1,4 +1,6 @@
-# Parcel 1.3.0 · Windows portable source build
+# Parcel 1.3.1 · Windows portable source build
+
+Cài trên máy mới: giải nén **Parcel-Setup.zip** (khoảng 115 KB), mở **Parcel.exe** và làm theo **HUONG DAN.txt**. Lần chạy đầu Parcel tự tải yt-dlp, Deno, FFmpeg (kiểm SHA-256) và tự kết nối Chrome nhờ ID extension cố định `npifhmnbgikofepebjognkedpbgijfbi`.
 
 1. Giải nén vào thư mục cố định, ví dụ `C:\Tools\Parcel`.
 2. Chạy **Build.cmd**. Script dùng trình biên dịch .NET Framework 4.x của Windows để tạo và mở **Parcel.exe** ngay tại thư mục này. Các lần sau mở **Parcel.exe**. Không cần admin.

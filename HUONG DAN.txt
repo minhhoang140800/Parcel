@@ -1,0 +1,16 @@
+PARCEL 1.3.1 - CAI DAT TREN MAY MOI
+
+1. Giai nen ca thu muc Parcel vao mot cho co dinh, vi du D:\Parcel
+   (khong chay truc tiep trong file zip).
+2. Mo Parcel.exe. Lan dau Parcel tu tai yt-dlp, Deno, FFmpeg (khoang 185 MB, mot lan duy nhat).
+3. Trong Chrome: mo chrome://extensions, bat Developer mode, bam Load unpacked,
+   chon thu muc Parcel\extension. Parcel tu ket noi, khong can nhap ID.
+4. Ghim icon Parcel tren thanh Chrome. Popup hien "Connected" la xong.
+
+Neu Windows hien "Windows protected your PC" khi mo Parcel.exe:
+- Bam "More info" roi "Run anyway" (chi can 1 lan).
+- Hoac truoc khi giai nen: chuot phai file zip > Properties > tick "Unblock" > OK.
+- Chep zip qua USB/LAN thay vi tai qua trinh duyet/Zalo thi Windows khong canh bao.
+
+Cap nhat app: giai nen ban Parcel-Setup.zip moi de len thu muc cu (thoat Parcel o khay truoc).
+Hang doi va lich su nam o %LOCALAPPDATA%\Parcel, khong mat khi cap nhat.
