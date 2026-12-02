@@ -1,0 +1,9 @@
+*.exe
+*.dll
+*.pdb
+*.zip
+*.log
+*.log.previous
+*.part
+tools/*
+!tools/README.txt

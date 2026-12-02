@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Parcel",
+  "version": "1.2.0",
+  "description": "Send file and video downloads to Parcel for Windows.",
+  "permissions": ["nativeMessaging", "storage", "downloads", "webRequest", "contextMenus"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "background": {"service_worker": "worker.js"},
+  "action": {"default_popup": "popup.html", "default_icon": "icon32.png"},
+  "icons": {"16":"icon16.png","32":"icon32.png","48":"icon48.png","128":"icon128.png"},
+  "content_scripts": [{"matches":["http://*/*","https://*/*"],"js":["player.js"],"all_frames":true}]
+}

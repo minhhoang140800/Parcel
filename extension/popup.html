@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Parcel</title>
+<style>
+*{box-sizing:border-box}body{margin:0;width:330px;color:#203739;background:#fffcf9;font:14px Segoe UI,sans-serif}header{display:flex;align-items:center;gap:9px;background:#fbe3d4;padding:11px 15px;font-weight:650;font-size:18px}main{padding:14px;display:grid;gap:11px}label{display:grid;gap:5px}input[type=text]{font:inherit;padding:7px 8px;border:1px solid #e7d6ca;border-radius:7px;width:100%}button{font:inherit;border:0;background:#fbe3d4;border-radius:8px;padding:7px 9px;cursor:pointer;color:#203739}button:hover{background:#f39278}nav{display:flex;gap:5px;flex-wrap:wrap}.check{display:flex;gap:5px;align-items:center}#media{display:grid;gap:5px}#status{overflow-wrap:anywhere;color:#084859}
+</style>
+<header><img src="icon32.png" width="27" height="27" alt="">Parcel</header>
+<main>
+<label>Download folder<input id="folder" type="text" placeholder="Windows Downloads folder"></label>
+<label class="check"><input id="capture" type="checkbox"> Send compatible file downloads to Parcel</label>
+<nav><button id="save">Save</button><button id="test">Test connection</button><button id="open">Open Parcel</button><button id="update">Update</button></nav>
+<strong>Media on this page</strong><div id="media"></div>
+<small id="status" role="status"></small>
+</main>
+<script src="popup.js"></script>
+</html>
