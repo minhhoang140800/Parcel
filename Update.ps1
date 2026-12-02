@@ -1,4 +1,4 @@
-param([int]$WaitForProcess = 0, [string]$ReleaseTag)
+param([int]$WaitForProcess = 0, [string]$ReleaseTag, [switch]$StageFirst)
 $ErrorActionPreference = 'Stop'
 $repo = 'minhhoang140800/Parcel'
 $root = $PSScriptRoot
@@ -7,9 +7,11 @@ $asset = 'Parcel-Windows.zip'
 $changed = [Collections.Generic.List[string]]::new()
 $app = Join-Path $root 'Parcel.exe'
 $updated = $false
+$restart = !$StageFirst
+$env:GH_PROMPT_DISABLED = "1"
 
 try {
-    if ($WaitForProcess) {
+    if ($WaitForProcess -and !$StageFirst) {
         Wait-Process -Id $WaitForProcess -Timeout 15 -ErrorAction SilentlyContinue
         if (Get-Process -Id $WaitForProcess -ErrorAction SilentlyContinue) { throw 'Close Parcel and retry.' }
     }
@@ -27,7 +29,7 @@ try {
         return
     }
     New-Item -ItemType Directory $stage | Out-Null
-    & $gh release download $tag --repo $repo --pattern $asset --pattern "$asset.sha256" --dir $stage
+    & $gh release download $tag --repo $repo --pattern $asset --pattern "$asset.sha256" --dir $stage | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not download the release package.' }
     $zip = Join-Path $stage $asset
     $expected = (Get-Content -LiteralPath (Join-Path $stage "$asset.sha256") -Raw).Trim()
@@ -41,6 +43,14 @@ try {
         if (!(Test-Path -LiteralPath (Join-Path $payload $file) -PathType Leaf)) { throw "Release is missing $file." }
     }
     if ([version]([Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $payload 'Parcel.exe')).FileVersion) -ne $version) { throw 'Release executable version does not match the tag.' }
+    if ($StageFirst) {
+        [Console]::Out.WriteLine('PARCEL_UPDATE_READY')
+        [Console]::Out.Flush()
+        if ([Console]::In.ReadLine() -ne 'APPLY') { return }
+        Wait-Process -Id $WaitForProcess -Timeout 15 -ErrorAction SilentlyContinue
+        if (Get-Process -Id $WaitForProcess -ErrorAction SilentlyContinue) { throw 'Parcel did not close. Update canceled.' }
+        $restart = $true
+    }
     $backup = Join-Path $stage 'backup'
     foreach ($file in $files) {
         $target = Join-Path $root $file
@@ -59,12 +69,21 @@ try {
         if (Test-Path -LiteralPath $saved) { Copy-Item -LiteralPath $saved -Destination $target -Force -ErrorAction Continue }
         elseif (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force -ErrorAction Continue }
     }
-    Add-Type -AssemblyName System.Windows.Forms
-    [Windows.Forms.MessageBox]::Show($_.Exception.Message,'Parcel update') | Out-Null
+    $message = $_.Exception.Message -replace '[\r\n]+',' '
+    if ($StageFirst) {
+        [Console]::Error.WriteLine($message)
+        if ($restart) {
+            $log = Join-Path $env:LOCALAPPDATA 'Parcel\Parcel.log'
+            try { Add-Content -LiteralPath $log -Value ("{0:o} [UPDATE] {1}" -f [DateTime]::UtcNow,$message) } catch {}
+        }
+    } else {
+        Add-Type -AssemblyName System.Windows.Forms
+        [Windows.Forms.MessageBox]::Show($message,'Parcel update') | Out-Null
+    }
 } finally {
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
-    if (Test-Path -LiteralPath $app) {
+    if ($restart -and (Test-Path -LiteralPath $app)) {
         if ($updated) { Start-Process -FilePath $app -ArgumentList '--updated' }
-        else { Start-Process -FilePath $app }
+        else { Start-Process -FilePath $app -ArgumentList '--update-failed' }
     }
 }

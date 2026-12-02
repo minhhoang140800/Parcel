@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.2.3.0")]
+[assembly: System.Reflection.AssemblyVersion("1.2.4.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.2.3.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.2.4.0")]
 
 sealed class Job {
     public string Id {get;set;}
@@ -72,10 +72,10 @@ sealed partial class Parcel : Form {
             Application.SetCompatibleTextRenderingDefault(false);
             Application.ThreadException+=(sender,e)=>{Log("UI",e.Exception.ToString());MessageBox.Show(e.Exception.Message,"Parcel");};
             AppDomain.CurrentDomain.UnhandledException+=(sender,e)=>Log("CRASH",Convert.ToString(e.ExceptionObject));
-            Log("START","Parcel 1.2.3");
+            Log("START","Parcel 1.2.4");
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
             var window=new Parcel(args.Contains("--tray"));
-            if(args.Contains("--updated"))window.Shown+=(sender,e)=>window.ShowUpdateToast();
+            if(args.Contains("--updated")||args.Contains("--update-failed"))window.Shown+=(sender,e)=>window.ShowUpdateToast(args.Contains("--updated"));
             Application.Run(window);
         }
     }
@@ -451,9 +451,9 @@ sealed partial class Parcel : Form {
         return Double.TryParse(field,System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out value)
             &&value>=0&&value<long.MaxValue?(long)value:fallback;
     }
-    void ShowUpdateToast(){
+    void ShowUpdateToast(bool success){
         toastPath=null;
-        toast.Text="Parcel updated  ·  Reload the extension in chrome://extensions";
+        toast.Text=success?"Parcel updated  ·  Reload the extension in chrome://extensions":"Update failed  ·  Open the log in Settings";
         toastUntil=DateTime.UtcNow.AddSeconds(12);toast.Visible=true;
     }
     void Notify(Job j){
@@ -528,9 +528,9 @@ sealed partial class Parcel : Form {
         menu.Show(anchor,new Point(anchor.Width-menu.PreferredSize.Width,anchor.Height));
     }
     void Move(Job a,Job b){int i=jobs.IndexOf(a),k=jobs.IndexOf(b);jobs[i]=b;jobs[k]=a;Save();Draw();}
-    bool checkingUpdate;
+    bool checkingUpdate, applyingUpdate;
     void CheckUpdate(){
-        if(checkingUpdate)return;
+        if(checkingUpdate||applyingUpdate)return;
         if(!settingsOpen)Settings();
         checkingUpdate=true;
         ShowUpdate("Checking GitHub…",null);
@@ -562,16 +562,50 @@ sealed partial class Parcel : Form {
         }){IsBackground=true}.Start();
     }
     void ApplyUpdate(string tag){
+        if(applyingUpdate)return;
         if(running!=null){ShowUpdate("Pause the current download before updating.",tag);return;}
         var script=Path.Combine(Root,"Update.ps1");
         if(!File.Exists(script)){ShowUpdate("Update.ps1 is missing.",null);return;}
+        applyingUpdate=true;
         updateBlocked=1;
-        try {
-            string powershell=Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe");
-            Process.Start(new ProcessStartInfo(powershell,"-NoProfile -ExecutionPolicy RemoteSigned -File "+Arg(script)+" -WaitForProcess "+Process.GetCurrentProcess().Id+" -ReleaseTag "+Arg(tag)){UseShellExecute=true});
-            exiting=true;
-            Close();
-        }catch(Exception e){updateBlocked=0;Log("UPDATE",e.Message);ShowUpdate(e.Message,tag);}
+        ShowUpdate("Downloading and verifying "+tag+"…",null);
+        int pid=Process.GetCurrentProcess().Id;
+        new Thread(()=>{
+            string failure=null;
+            bool approved=false;
+            try {
+                string powershell=Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe");
+                var args="-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "+Arg(script)+" -StageFirst -WaitForProcess "+pid+" -ReleaseTag "+Arg(tag);
+                var start=new ProcessStartInfo(powershell,args){
+                    UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true};
+                using(var updater=Process.Start(start)){
+                    var errors=updater.StandardError.ReadToEndAsync();
+                    var marker=updater.StandardOutput.ReadLineAsync();
+                    if(!marker.Wait(240000)){
+                        updater.Kill();throw new IOException("Update preparation timed out.");
+                    }
+                    if(marker.Result!="PARCEL_UPDATE_READY"){
+                        if(!updater.WaitForExit(5000))updater.Kill();
+                        var error=errors.Result.Trim();
+                        if(error.Length>0)Log("UPDATE",error);
+                        throw new IOException("Could not prepare the update. Open the log for details.");
+                    }
+                    Invoke(new Action(()=>{
+                        Save();
+                        updater.StandardInput.WriteLine("APPLY");
+                        updater.StandardInput.Flush();
+                        approved=true;
+                        exiting=true;
+                        Close();
+                    }));
+                }
+            }catch(Exception e){failure=e.Message;Log("UPDATE",e.ToString());}
+            if(approved)return;
+            try{BeginInvoke(new Action(()=>{
+                applyingUpdate=false;updateBlocked=0;
+                ShowUpdate(failure??"Update stopped before installation.",tag);
+            }));}catch(InvalidOperationException){}
+        }){IsBackground=true}.Start();
     }
     static bool IsYouTube(string url){
         var host=new Uri(url).Host;
@@ -621,7 +655,7 @@ sealed partial class Parcel : Form {
                 MessageBox.Show("Chrome disconnected.","Parcel");
             },Peach));
             flow.Controls.Add(ActionButton("Open log",OpenLog,Peach));
-            flow.Controls.Add(ActionButton("Check for updates",CheckUpdate,Coral));
+            flow.Controls.Add(ActionButton("Update",CheckUpdate,Coral));
             flow.Controls.Add(updateActions);
     }
     void Connect(){

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Parcel",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "description": "Send file and video downloads to Parcel for Windows.",
   "permissions": ["nativeMessaging", "storage", "downloads", "webRequest", "contextMenus"],
   "host_permissions": ["http://*/*", "https://*/*"],
