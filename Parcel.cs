@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.2.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.2.1.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.2.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.2.1.0")]
 
 sealed class Job {
     public string Id {get;set;}
@@ -70,7 +70,7 @@ sealed partial class Parcel : Form {
             Application.SetCompatibleTextRenderingDefault(false);
             Application.ThreadException+=(sender,e)=>{Log("UI",e.Exception.ToString());MessageBox.Show(e.Exception.Message,"Parcel");};
             AppDomain.CurrentDomain.UnhandledException+=(sender,e)=>Log("CRASH",Convert.ToString(e.ExceptionObject));
-            Log("START","Parcel 1.2");
+            Log("START","Parcel 1.2.1");
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
             Application.Run(new Parcel(args.Contains("--tray")));
         }
@@ -319,7 +319,7 @@ sealed partial class Parcel : Form {
     }
     void Video(Job j) {
         string tool=Path.Combine(Root,"tools","yt-dlp.exe");
-        if(!File.Exists(tool))throw new IOException("yt-dlp.exe is missing. See tools/README.txt in the Parcel folder.");
+        if(!File.Exists(tool))throw new IOException("yt-dlp.exe is missing. Extract the complete Parcel-Windows.zip, including the tools folder.");
         string ff=Path.Combine(Root,"tools","ffmpeg.exe");
         string format=File.Exists(ff)?"bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]":"b[ext=mp4]";
         string output=j.Path.Substring(0,j.Path.Length-4).Replace("%","%%")+".%(ext)s";
