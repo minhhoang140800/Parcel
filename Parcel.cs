@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.2.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.2.2.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.2.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.2.2.0")]
 
 sealed class Job {
     public string Id {get;set;}
@@ -25,6 +25,7 @@ sealed class Job {
     public string Status {get;set;}
     public string Validator {get;set;}
     public bool Video {get;set;}
+    public int Height {get;set;}
     public long Bytes {get;set;}
     public long Total {get;set;}
     public string Error {get;set;}
@@ -70,7 +71,7 @@ sealed partial class Parcel : Form {
             Application.SetCompatibleTextRenderingDefault(false);
             Application.ThreadException+=(sender,e)=>{Log("UI",e.Exception.ToString());MessageBox.Show(e.Exception.Message,"Parcel");};
             AppDomain.CurrentDomain.UnhandledException+=(sender,e)=>Log("CRASH",Convert.ToString(e.ExceptionObject));
-            Log("START","Parcel 1.2.1");
+            Log("START","Parcel 1.2.2");
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
             Application.Run(new Parcel(args.Contains("--tray")));
         }
@@ -103,6 +104,12 @@ sealed partial class Parcel : Form {
                 string temp=Path.Combine(Inbox,id+".tmp");
                 File.WriteAllBytes(temp,bytes);
                 File.Move(temp,Path.ChangeExtension(temp,".json"));
+            } else if(op=="formats") {
+                EnsureRunning();
+                string url=Value(d,"url");
+                if(!HttpUrl(url))throw new InvalidDataException("Invalid video URL.");
+                Reply(output,new {ok=true,heights=VideoHeights(url)});
+                return;
             } else if(op=="show") {
                 EnsureRunning();
                 File.WriteAllText(Path.Combine(Data,"show"), "");
@@ -151,7 +158,9 @@ sealed partial class Parcel : Form {
         } catch(IOException){} catch(UnauthorizedAccessException){}
     }
     static void OpenLog(){
-        if(File.Exists(LogPath))Process.Start(new ProcessStartInfo("notepad.exe",Arg(LogPath)){UseShellExecute=true});
+        Directory.CreateDirectory(Data);
+        string arguments=File.Exists(LogPath)?"/select,"+Arg(LogPath):Arg(Data);
+        Process.Start(new ProcessStartInfo("explorer.exe",arguments){UseShellExecute=true});
     }
     Parcel(bool hidden) {
         Text="Parcel"; BackColor=Cream; ForeColor=Teal; Font=new Font("Segoe UI",10);
@@ -209,7 +218,7 @@ sealed partial class Parcel : Form {
                 var msg=Json.Deserialize<Dictionary<string,object>>(File.ReadAllText(file));
                 string id=Path.GetFileNameWithoutExtension(file);
                 if(!jobs.Any(j=>j.Id==id)) {
-                    Enqueue(Value(msg,"url"),Value(msg,"page"),Value(msg,"name"),Value(msg,"folder"),Value(msg,"video")=="True",id);
+                    Enqueue(Value(msg,"url"),Value(msg,"page"),Value(msg,"name"),Value(msg,"folder"),Value(msg,"video")=="True",id,ReadHeight(Value(msg,"height")));
                     Save(); changed=true;
                 }
                 File.Delete(file);
@@ -242,7 +251,11 @@ sealed partial class Parcel : Form {
         if(Regex.IsMatch(name,@"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])([.]|$)",RegexOptions.IgnoreCase))name="_"+name;
         return name;
     }
-    void Enqueue(string url,string page,string name,string folder,bool video,string id=null){
+    static int ReadHeight(string value){
+        int height;
+        return Int32.TryParse(value,out height)&&height>0&&height<=8640?height:0;
+    }
+    void Enqueue(string url,string page,string name,string folder,bool video,string id=null,int height=0){
         if(!HttpUrl(url))throw new ArgumentException("Enter an HTTP or HTTPS URL.");
         if(String.IsNullOrWhiteSpace(folder))folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Downloads");
         if(!Regex.IsMatch(folder,@"^[A-Za-z]:\\")||folder.StartsWith(@"\\",StringComparison.Ordinal))throw new ArgumentException("Choose an absolute local folder, such as C:\\Downloads.");
@@ -253,7 +266,7 @@ sealed partial class Parcel : Form {
         int n=2;
         while(File.Exists(path)||File.Exists(path+".part")||jobs.Any(j=>String.Equals(j.Path,path,StringComparison.OrdinalIgnoreCase)))
             path=Path.Combine(folder,Path.GetFileNameWithoutExtension(name)+" ("+(n++)+")"+Path.GetExtension(name));
-        jobs.Add(new Job{Id=id??Guid.NewGuid().ToString("N"),Url=url,Page=page,Name=Path.GetFileName(path),Path=path,Video=video,Status="Queued"});
+        jobs.Add(new Job{Id=id??Guid.NewGuid().ToString("N"),Url=url,Page=page,Name=Path.GetFileName(path),Path=path,Video=video,Height=height,Status="Queued"});
     }
     long runningBytes,runningTotal;
     void Begin(Job j){
@@ -317,16 +330,56 @@ sealed partial class Parcel : Form {
     static string Arg(string value){
         return "\""+Regex.Replace(Regex.Replace(value,@"(\\*)""","$1$1\\\""),@"(\\+)$","$1$1")+"\"";
     }
+    static string VideoTool(string name){return Path.Combine(Root,"tools",name);}
+    static void AddVideoRuntime(List<string> args){
+        var deno=VideoTool("deno.exe");
+        if(File.Exists(deno)){args.Add("--js-runtimes");args.Add("deno:"+deno);}
+    }
+    static int[] VideoHeights(string url){
+        var tool=VideoTool("yt-dlp.exe");
+        if(!File.Exists(tool))throw new IOException("yt-dlp.exe is missing. Extract the complete Parcel release.");
+        var args=new List<string>{"--ignore-config","--no-playlist","--socket-timeout","12","--retries","0","--skip-download","--dump-single-json"};
+        AddVideoRuntime(args);
+        args.Add("--");args.Add(url);
+        var start=new ProcessStartInfo(tool,String.Join(" ",args.Select(Arg))){UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true,RedirectStandardOutput=true};
+        using(var process=Process.Start(start)){
+            var output=process.StandardOutput.ReadToEndAsync();
+            var error=process.StandardError.ReadToEndAsync();
+            if(!process.WaitForExit(40000)){
+                process.Kill();
+                Log("VIDEO FORMATS","Timed out");
+                throw new IOException("Could not load resolutions in time.");
+            }
+            if(process.ExitCode!=0){
+                var details=error.Result.Trim();
+                Log("VIDEO FORMATS",details);
+                var last=details.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+                throw new IOException(Redact(last??"Could not read video resolutions."));
+            }
+            var parser=new JavaScriptSerializer{MaxJsonLength=16*1024*1024};
+            var result=parser.Deserialize<Dictionary<string,object>>(output.Result);
+            object formats;
+            if(!result.TryGetValue("formats",out formats))return new int[0];
+            var available=((System.Collections.IEnumerable)formats).Cast<object>().OfType<Dictionary<string,object>>().ToArray();
+            bool canMerge=File.Exists(VideoTool("ffmpeg.exe"))&&available.Any(f=>Value(f,"ext")=="m4a"&&Value(f,"acodec")!="none");
+            var heights=available.Where(f=>Value(f,"ext")=="mp4"&&Value(f,"vcodec")!="none"&&Value(f,"has_drm")!="True"&&(canMerge||Value(f,"acodec")!="none"))
+                .Select(f=>ReadHeight(Value(f,"height"))).Where(h=>h>0).Distinct().OrderByDescending(h=>h).ToArray();
+            Log("VIDEO FORMATS","Available: "+String.Join(", ",heights));
+            return heights;
+        }
+    }
     void Video(Job j) {
         string tool=Path.Combine(Root,"tools","yt-dlp.exe");
         if(!File.Exists(tool))throw new IOException("yt-dlp.exe is missing. Extract the complete Parcel-Windows.zip, including the tools folder.");
         string ff=Path.Combine(Root,"tools","ffmpeg.exe");
-        string format=File.Exists(ff)?"bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]":"b[ext=mp4]";
+        string limit=j.Height>0?"[height="+j.Height+"]":"";
+        string format=File.Exists(ff)?"bv[ext=mp4]"+limit+"+ba[ext=m4a]/b[ext=mp4]"+limit:"b[ext=mp4]"+limit;
+        Log(j.Id,j.Height>0?"Requested resolution "+j.Height+"p":"Requested best available");
         string output=j.Path.Substring(0,j.Path.Length-4).Replace("%","%%")+".%(ext)s";
         var args=new List<string>{"--ignore-config","--newline","--no-playlist","--no-overwrites","--socket-timeout","20","--merge-output-format","mp4","-f",format,"-o",output};
         if(File.Exists(ff)){args.Add("--ffmpeg-location");args.Add(ff);}
         string deno=Path.Combine(Root,"tools","deno.exe");
-        if(File.Exists(deno)){args.Add("--js-runtimes");args.Add("deno:"+deno);}
+        AddVideoRuntime(args);
         args.Add("--");args.Add(j.Url);
         Log(j.Id,"Helpers: yt-dlp present; FFmpeg="+File.Exists(ff)+"; Deno="+File.Exists(deno));
         var info=new ProcessStartInfo(tool,String.Join(" ",args.Select(Arg))){UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true,RedirectStandardOutput=true};

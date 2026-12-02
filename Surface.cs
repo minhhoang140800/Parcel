@@ -26,7 +26,7 @@ sealed partial class Parcel {
         var content=new TableLayoutPanel{Dock=DockStyle.Fill,BackColor=Cream,ColumnCount=1,RowCount=4,Margin=Padding.Empty};
         content.RowStyles.Add(new RowStyle(SizeType.Absolute,68));
         content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        content.RowStyles.Add(new RowStyle(SizeType.Absolute,42));
         content.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         Controls.Add(content);
 
@@ -45,7 +45,7 @@ sealed partial class Parcel {
         searchBox.TextChanged+=(sender,e)=>Draw();
         content.Controls.Add(searchBox,0,1);
 
-        selection.AutoSize=true;selection.Dock=DockStyle.Fill;selection.Margin=new Padding(16,6,16,0);selection.Visible=false;
+        selection.AutoSize=false;selection.Dock=DockStyle.Fill;selection.Margin=new Padding(16,6,16,0);selection.Visible=false;
         content.Controls.Add(selection,0,2);
 
         rows.Dock=DockStyle.Fill;rows.Margin=Padding.Empty;rows.Padding=new Padding(15,8,15,9);

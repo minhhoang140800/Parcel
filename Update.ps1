@@ -32,7 +32,7 @@ try {
     }
     $payload = Join-Path $stage 'payload'
     Expand-Archive -LiteralPath $zip -DestinationPath $payload
-    $files = @('Parcel.exe','Update.ps1','extension\manifest.json','extension\worker.js','extension\player.js','extension\popup.html','extension\popup.js','extension\icon16.png','extension\icon32.png','extension\icon48.png','extension\icon128.png','tools\yt-dlp.exe','tools\deno.exe')
+    $files = @('Parcel.exe','Update.ps1','extension\manifest.json','extension\worker.js','extension\player.js','extension\popup.html','extension\popup.js','extension\icon16.png','extension\icon32.png','extension\icon48.png','extension\icon128.png','tools\yt-dlp.exe','tools\deno.exe','tools\ffmpeg.exe','tools\ffmpeg-LICENSE.txt','tools\README.txt')
     foreach ($file in $files) {
         if (!(Test-Path -LiteralPath (Join-Path $payload $file) -PathType Leaf)) { throw "Release is missing $file." }
     }

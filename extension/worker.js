@@ -11,10 +11,10 @@ async function native(message) {
   return reply;
 }
 
-async function send(url, name, page, video = false) {
+async function send(url, name, page, video = false, height = 0) {
   if (!http(url)) throw new Error('This address cannot be downloaded.');
   const {folder = ''} = await chrome.storage.local.get('folder');
-  return native({op:'download',url,name,page,video,folder});
+  return native({op:'download',url,name,page,video,folder,height});
 }
 
 const attachments = new Map();
@@ -82,7 +82,11 @@ chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
   (async()=>{
     if(msg.op==='ping'||msg.op==='show'||(msg.op==='update'&&!sender.tab))return native({op:msg.op});
     if(msg.op==='video'&&sender.tab&&!http(sender.url))throw new Error('Unsupported page.');
-    if(msg.op==='video')return send(msg.url,String(msg.title||'Video').slice(0,140),sender.tab?.url||msg.page||'',msg.resolve!==false);
+    if(msg.op==='formats'){
+      if(!http(msg.url))throw new Error('Invalid video address.');
+      return native({op:'formats',url:msg.url});
+    }
+    if(msg.op==='video')return send(msg.url,String(msg.title||'Video').slice(0,140),sender.tab?.url||msg.page||'',msg.resolve!==false,Number.isInteger(msg.height)?msg.height:0);
     if(msg.op==='media'){
       const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
       if(!tab||tab.incognito)return {ok:true,items:[]};

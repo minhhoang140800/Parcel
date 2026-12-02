@@ -44,6 +44,16 @@ jobs:
           Fetch-Verified 'https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-pc-windows-msvc.zip' $denoZip 'cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf'
           Expand-Archive -LiteralPath $denoZip -DestinationPath (Join-Path $env:RUNNER_TEMP 'parcel-deno')
           Copy-Item (Join-Path $env:RUNNER_TEMP 'parcel-deno/deno.exe') 'tools/deno.exe'
+          $ffmpegZip = Join-Path $env:RUNNER_TEMP 'parcel-ffmpeg.zip'
+          $ffmpegDir = Join-Path $env:RUNNER_TEMP 'parcel-ffmpeg'
+          Fetch-Verified 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip' $ffmpegZip 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd'
+          Expand-Archive -LiteralPath $ffmpegZip -DestinationPath $ffmpegDir
+          $ffmpeg = Get-ChildItem $ffmpegDir -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          $license = Get-ChildItem $ffmpegDir -Recurse -Filter LICENSE* | Select-Object -First 1
+          Copy-Item $ffmpeg.FullName 'tools/ffmpeg.exe'
+          Copy-Item $license.FullName 'tools/ffmpeg-LICENSE.txt'
+          & ./tools/ffmpeg.exe -version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ./tools/yt-dlp.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ./tools/deno.exe --version
