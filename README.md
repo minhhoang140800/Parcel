@@ -1,4 +1,4 @@
-# Parcel 1.2.2 · Windows portable source build
+# Parcel 1.2.3 · Windows portable source build
 
 1. Giải nén vào thư mục cố định, ví dụ `C:\Tools\Parcel`.
 2. Chạy **Build.cmd**. Script dùng trình biên dịch .NET Framework 4.x của Windows để tạo và mở **Parcel.exe** ngay tại thư mục này. Các lần sau mở **Parcel.exe**. Không cần admin.
@@ -31,7 +31,9 @@ HTTP tải một kết nối và hỗ trợ resume nếu máy chủ xác nhận 
 
 Nguồn phát hành dự kiến: repo riêng tư `minhhoang140800/Parcel`. Cài [GitHub CLI](https://cli.github.com/) và đăng nhập một lần bằng `gh auth login` trên Windows với tài khoản có quyền đọc repo. Parcel sử dụng phiên CLI, không lưu token.
 
-- Chọn **Settings → Update** trong Parcel hoặc **Update** trong popup extension. Cả hai gọi trình cập nhật của Parcel.
+- Chọn **Settings → Check for updates** trong Parcel hoặc **Update** trong popup extension. Cả hai gọi trình cập nhật của Parcel.
 - Trình cập nhật tải bản GitHub Release mới hơn, kiểm tra SHA-256 và version rồi chép app và extension vào đúng thư mục hiện tại. File tải, profile và hàng đợi nằm ngoài gói cập nhật.
 - Chrome dùng extension dạng unpacked. Sau khi file extension được cập nhật, nhấn **Reload** trong `chrome://extensions` rồi tải lại các tab video đang mở.
 - Khi phát hành bản mới, cập nhật AssemblyVersion, AssemblyFileVersion, phiên bản manifest rồi push lên `main`. Workflow trên GitHub biên dịch Windows và phát hành ZIP cùng checksum dưới tag `vX.Y.Z`. Repo và release phải tồn tại trước khi nút Update tải được.
+
+Trong Settings, số phiên bản nằm ở cuối. Parcel kiểm tra GitHub trước, rồi chỉ hiện **Update / Cancel** khi có bản mới. App tự mở lại sau khi cập nhật.

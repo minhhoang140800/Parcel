@@ -1,4 +1,4 @@
-param([int]$WaitForProcess = 0)
+param([int]$WaitForProcess = 0, [string]$ReleaseTag)
 $ErrorActionPreference = 'Stop'
 $repo = 'minhhoang140800/Parcel'
 $root = $PSScriptRoot
@@ -6,6 +6,7 @@ $stage = Join-Path ([IO.Path]::GetTempPath()) ('Parcel-' + [guid]::NewGuid().ToS
 $asset = 'Parcel-Windows.zip'
 $changed = [Collections.Generic.List[string]]::new()
 $app = Join-Path $root 'Parcel.exe'
+$updated = $false
 
 try {
     if ($WaitForProcess) {
@@ -14,8 +15,11 @@ try {
     }
     $gh = (Get-Command gh.exe -ErrorAction SilentlyContinue).Source
     if (!$gh) { throw 'Install GitHub CLI and sign in with gh auth login to access the private releases.' }
-    $tag = & $gh release view --repo $repo --json tagName --jq .tagName
-    if ($LASTEXITCODE -ne 0) { throw 'Could not read GitHub releases. Check gh auth status and repository access.' }
+    $tag = $ReleaseTag
+    if (!$tag) {
+        $tag = & $gh release view --repo $repo --json tagName --jq .tagName
+        if ($LASTEXITCODE -ne 0) { throw 'Could not read GitHub releases. Check gh auth status and repository access.' }
+    }
     if ($tag -notmatch '^v(\d+\.\d+\.\d+)$') { throw 'Unexpected release version.' }
     $version = [version]($Matches[1] + '.0')
     if ((Test-Path $app) -and $version -le [version]([Diagnostics.FileVersionInfo]::GetVersionInfo($app).FileVersion)) {
@@ -46,8 +50,7 @@ try {
         $changed.Add($file)
         Copy-Item -LiteralPath (Join-Path $payload $file) -Destination $target -Force
     }
-    Add-Type -AssemblyName System.Windows.Forms
-    [Windows.Forms.MessageBox]::Show("Parcel $tag and the extension files are updated. In chrome://extensions, click Reload on Parcel, then refresh any tabs with video.",'Parcel update') | Out-Null
+    $updated = $true
 } catch {
     for ($i = $changed.Count - 1; $i -ge 0; $i--) {
         $file = $changed[$i]
@@ -60,5 +63,8 @@ try {
     [Windows.Forms.MessageBox]::Show($_.Exception.Message,'Parcel update') | Out-Null
 } finally {
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
-    if (Test-Path -LiteralPath $app) { Start-Process -FilePath $app }
+    if (Test-Path -LiteralPath $app) {
+        if ($updated) { Start-Process -FilePath $app -ArgumentList '--updated' }
+        else { Start-Process -FilePath $app }
+    }
 }

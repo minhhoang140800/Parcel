@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.2.2.0")]
+[assembly: System.Reflection.AssemblyVersion("1.2.3.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.2.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.2.3.0")]
 
 sealed class Job {
     public string Id {get;set;}
@@ -26,6 +26,7 @@ sealed class Job {
     public string Validator {get;set;}
     public bool Video {get;set;}
     public int Height {get;set;}
+    public double ElapsedSeconds {get;set;}
     public long Bytes {get;set;}
     public long Total {get;set;}
     public string Error {get;set;}
@@ -51,7 +52,7 @@ sealed partial class Parcel : Form {
     string notificationPath, toastPath;
     DateTime toastUntil;
     long lastBytes;
-    string speed = "";
+    long lastRate;
     int ticks;
 
     [STAThread]
@@ -71,9 +72,11 @@ sealed partial class Parcel : Form {
             Application.SetCompatibleTextRenderingDefault(false);
             Application.ThreadException+=(sender,e)=>{Log("UI",e.Exception.ToString());MessageBox.Show(e.Exception.Message,"Parcel");};
             AppDomain.CurrentDomain.UnhandledException+=(sender,e)=>Log("CRASH",Convert.ToString(e.ExceptionObject));
-            Log("START","Parcel 1.2.2");
+            Log("START","Parcel 1.2.3");
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
-            Application.Run(new Parcel(args.Contains("--tray")));
+            var window=new Parcel(args.Contains("--tray"));
+            if(args.Contains("--updated"))window.Shown+=(sender,e)=>window.ShowUpdateToast();
+            Application.Run(window);
         }
     }
 
@@ -200,12 +203,38 @@ sealed partial class Parcel : Form {
     }
     static string SizeOf(long n){
         if(n<=0)return "—";
+        if(n<1024)return n+" B";
+        if(n<1048576)return (n/1024.0).ToString("0.0")+" KB";
         return n>=1073741824 ? (n/1073741824.0).ToString("0.0")+" GB" : (n/1048576.0).ToString("0.0")+" MB";
     }
+    readonly Stopwatch transferClock=new Stopwatch();
+    long videoSpeed, videoEta=-1;
+    long updateBlocked;
+    static string Duration(double seconds){
+        var span=TimeSpan.FromSeconds(Math.Min(35999999,Math.Max(0,seconds)));
+        return span.TotalHours>=1?((int)span.TotalHours)+":"+span.Minutes.ToString("00")+":"+span.Seconds.ToString("00"):span.Minutes+":"+span.Seconds.ToString("00");
+    }
     string Status(Job j){
-        if(j.Status!="Downloading")return j.Status;
-        string percent=j.Total>0 ? " · "+Math.Min(100,j.Bytes*100.0/j.Total).ToString("0")+"%" : "";
-        return speed.Length>0 ? speed+percent : "Downloading"+percent;
+        var parts=new List<string>();
+        if(j.Status=="Downloading"){
+            parts.Add(j.Bytes==0&&j.Total<=0?"Preparing":"Downloading");
+            if(j.Bytes>0||j.Total>0){
+                if(j.Video)parts.Add("Track");
+                if(j.Bytes>0)parts.Add(SizeOf(j.Bytes)+(j.Total>0?" / "+SizeOf(j.Total):""));
+                else parts.Add(SizeOf(j.Total));
+                if(j.Total>0)parts.Add(Math.Min(100,j.Bytes*100.0/j.Total).ToString("0")+"%");
+            }
+            long rate=j.Video?Interlocked.Read(ref videoSpeed):lastRate;
+            if(rate>0)parts.Add(SizeOf(rate)+"/s");
+            long eta=j.Video?Interlocked.Read(ref videoEta):(rate>0&&j.Total>j.Bytes?(j.Total-j.Bytes)/rate:-1);
+            if(eta>=0)parts.Add(Duration(eta)+" left");
+        } else {
+            parts.Add(j.Status);
+            if(j.Bytes>0)parts.Add(SizeOf(j.Bytes)+(j.Status!="Complete"?" received":""));
+        }
+        if(j.ElapsedSeconds>0||j.Status=="Downloading")parts.Add(Duration(j.ElapsedSeconds)+" elapsed");
+        if(j.Status=="Failed"&&!String.IsNullOrEmpty(j.Error))parts.Add(j.Error);
+        return String.Join("  ·  ",parts);
     }
     void Tick(){
         var updateSignal=Path.Combine(Data,"update");
@@ -234,12 +263,13 @@ sealed partial class Parcel : Form {
         if(toast.Visible && DateTime.UtcNow>=toastUntil)toast.Visible=false;
         if(running==null) {
             var job=jobs.FirstOrDefault(j=>j.Status=="Queued");
-            if(job!=null) Begin(job);
+            if(job!=null&&updateBlocked==0) Begin(job);
         } else if(++ticks%2==0) {
             long bytes=Interlocked.Read(ref runningBytes);
             running.Bytes=bytes;
             running.Total=Interlocked.Read(ref runningTotal);
-            speed=SizeOf(Math.Max(0,bytes-lastBytes))+"/s";
+            lastRate=Math.Max(0,bytes-lastBytes);
+            running.ElapsedSeconds=transferClock.Elapsed.TotalSeconds;
             lastBytes=bytes;
             UpdateProgress(running);
         }
@@ -270,7 +300,8 @@ sealed partial class Parcel : Form {
     }
     long runningBytes,runningTotal;
     void Begin(Job j){
-        running=j; pause=false; runningBytes=j.Bytes; runningTotal=j.Total; lastBytes=j.Bytes; speed=""; ticks=0;
+        running=j; pause=false; runningBytes=j.Bytes; runningTotal=j.Total; lastBytes=j.Bytes; lastRate=0; ticks=0;
+        j.ElapsedSeconds=0;videoSpeed=0;videoEta=-1;transferClock.Restart();
         j.Status="Downloading"; j.Error=null; Log(j.Id,"Starting "+(j.Video?"video":"file")+" "+j.Url); Save(); Draw();
         new Thread(()=> {
             string error=null; bool finished=false;
@@ -279,6 +310,7 @@ sealed partial class Parcel : Form {
             try {BeginInvoke(new Action(()=> {
                 j.Bytes=Interlocked.Read(ref runningBytes);j.Total=Interlocked.Read(ref runningTotal);
                 j.Status=finished?"Complete":pause?"Paused":"Failed";j.Error=error;running=null;
+                transferClock.Stop();j.ElapsedSeconds=transferClock.Elapsed.TotalSeconds;
                 Log(j.Id,j.Status+" · "+j.Bytes+" bytes");
                 Save();Draw();if(finished)Notify(j);
             }));} catch(InvalidOperationException){}
@@ -376,7 +408,8 @@ sealed partial class Parcel : Form {
         string format=File.Exists(ff)?"bv[ext=mp4]"+limit+"+ba[ext=m4a]/b[ext=mp4]"+limit:"b[ext=mp4]"+limit;
         Log(j.Id,j.Height>0?"Requested resolution "+j.Height+"p":"Requested best available");
         string output=j.Path.Substring(0,j.Path.Length-4).Replace("%","%%")+".%(ext)s";
-        var args=new List<string>{"--ignore-config","--newline","--no-playlist","--no-overwrites","--socket-timeout","20","--merge-output-format","mp4","-f",format,"-o",output};
+        var args=new List<string>{"--ignore-config","--newline","--no-playlist","--no-overwrites","--socket-timeout","20","--merge-output-format","mp4","--progress","--progress-template",
+            "download:PARCEL|%(progress.downloaded_bytes)s|%(progress.total_bytes,progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s","-f",format,"-o",output};
         if(File.Exists(ff)){args.Add("--ffmpeg-location");args.Add(ff);}
         string deno=Path.Combine(Root,"tools","deno.exe");
         AddVideoRuntime(args);
@@ -386,7 +419,24 @@ sealed partial class Parcel : Form {
         using(var process=Process.Start(info)){
             string last=null;
             process.ErrorDataReceived+=(s,e)=>{if(!String.IsNullOrWhiteSpace(e.Data)){last=e.Data;Log(j.Id,e.Data);}};process.BeginErrorReadLine();
-            process.OutputDataReceived+=(sender,e)=>{if(!String.IsNullOrWhiteSpace(e.Data)&&!Regex.IsMatch(e.Data,@"^\[download\]\s+\d"))Log(j.Id,e.Data);};
+            process.OutputDataReceived+=(sender,e)=>{
+                var line=e.Data;
+                if(String.IsNullOrWhiteSpace(line))return;
+                if(line.StartsWith("PARCEL|",StringComparison.Ordinal)){
+                    var fields=line.Split('|');
+                    if(fields.Length!=5)return;
+                    Interlocked.Exchange(ref runningBytes,ProgressNumber(fields[1],0));
+                    Interlocked.Exchange(ref runningTotal,ProgressNumber(fields[2],0));
+                    Interlocked.Exchange(ref videoSpeed,ProgressNumber(fields[3],0));
+                    Interlocked.Exchange(ref videoEta,ProgressNumber(fields[4],-1));
+                    return;
+                }
+                if(line.StartsWith("[Merger]",StringComparison.Ordinal)){
+                    Interlocked.Exchange(ref videoSpeed,0);
+                    Interlocked.Exchange(ref videoEta,-1);
+                }
+                Log(j.Id,line);
+            };
             process.BeginOutputReadLine();
             while(!process.WaitForExit(350))if(pause){process.Kill();process.WaitForExit();throw new OperationCanceledException();}
             process.WaitForExit();
@@ -395,6 +445,16 @@ sealed partial class Parcel : Form {
         }
         Interlocked.Exchange(ref runningBytes,new FileInfo(j.Path).Length);
         Interlocked.Exchange(ref runningTotal,runningBytes);
+    }
+    static long ProgressNumber(string field,long fallback){
+        double value;
+        return Double.TryParse(field,System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out value)
+            &&value>=0&&value<long.MaxValue?(long)value:fallback;
+    }
+    void ShowUpdateToast(){
+        toastPath=null;
+        toast.Text="Parcel updated  ·  Reload the extension in chrome://extensions";
+        toastUntil=DateTime.UtcNow.AddSeconds(12);toast.Visible=true;
     }
     void Notify(Job j){
         if(Visible&&Form.ActiveForm==this){
@@ -468,18 +528,50 @@ sealed partial class Parcel : Form {
         menu.Show(anchor,new Point(anchor.Width-menu.PreferredSize.Width,anchor.Height));
     }
     void Move(Job a,Job b){int i=jobs.IndexOf(a),k=jobs.IndexOf(b);jobs[i]=b;jobs[k]=a;Save();Draw();}
+    bool checkingUpdate;
     void CheckUpdate(){
-        if(running!=null){MessageBox.Show("Pause the current download before updating.","Parcel");return;}
-        if(MessageBox.Show("Check GitHub for updates to Parcel and its Chrome extension?","Parcel update",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
-        string script=Path.Combine(Root,"Update.ps1");
-        if(!File.Exists(script)){MessageBox.Show("Update.ps1 is missing.","Parcel");return;}
+        if(checkingUpdate)return;
+        if(!settingsOpen)Settings();
+        checkingUpdate=true;
+        ShowUpdate("Checking GitHub…",null);
+        new Thread(()=>{
+            string tag=null,error=null;
+            try {
+                var info=new ProcessStartInfo("gh.exe","release view --repo minhhoang140800/Parcel --json tagName --jq .tagName"){
+                    UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
+                info.EnvironmentVariables["GH_PROMPT_DISABLED"]="1";
+                using(var proc=Process.Start(info)){
+                    var output=proc.StandardOutput.ReadToEndAsync();
+                    var errors=proc.StandardError.ReadToEndAsync();
+                    if(!proc.WaitForExit(25000)){proc.Kill();throw new IOException("GitHub check timed out. Try again.");}
+                    if(proc.ExitCode!=0){Log("UPDATE",errors.Result);throw new IOException("Could not check GitHub. Verify gh auth status.");}
+                    tag=output.Result.Trim();
+                }
+            }catch(System.ComponentModel.Win32Exception){error="GitHub CLI is missing. Install it and run gh auth login.";}
+            catch(Exception e){error=e.Message;}
+            try {BeginInvoke(new Action(()=>{
+                checkingUpdate=false;
+                Version version;
+                if(error!=null){ShowUpdate(error,null);return;}
+                if(!Regex.IsMatch(tag??"",@"^v\d+\.\d+\.\d+$")||!Version.TryParse(tag.Substring(1)+".0",out version)){
+                    ShowUpdate("GitHub returned an invalid version.",null);return;
+                }
+                if(version<=typeof(Parcel).Assembly.GetName().Version){ShowUpdate("Parcel is up to date.",null);return;}
+                ShowUpdate("Parcel "+tag+" is available.",tag);
+            }));}catch(InvalidOperationException){}
+        }){IsBackground=true}.Start();
+    }
+    void ApplyUpdate(string tag){
+        if(running!=null){ShowUpdate("Pause the current download before updating.",tag);return;}
+        var script=Path.Combine(Root,"Update.ps1");
+        if(!File.Exists(script)){ShowUpdate("Update.ps1 is missing.",null);return;}
+        updateBlocked=1;
         try {
             string powershell=Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe");
-            Process.Start(new ProcessStartInfo(powershell,"-NoProfile -ExecutionPolicy RemoteSigned -File "+Arg(script)+" -WaitForProcess "+Process.GetCurrentProcess().Id){UseShellExecute=true});
+            Process.Start(new ProcessStartInfo(powershell,"-NoProfile -ExecutionPolicy RemoteSigned -File "+Arg(script)+" -WaitForProcess "+Process.GetCurrentProcess().Id+" -ReleaseTag "+Arg(tag)){UseShellExecute=true});
             exiting=true;
-            foreach(Form window in Application.OpenForms.Cast<Form>().ToArray())if(window!=this&&window.Modal)window.Close();
             Close();
-        } catch(Exception e){Log("UPDATE",e.Message);MessageBox.Show(e.Message,"Parcel");}
+        }catch(Exception e){updateBlocked=0;Log("UPDATE",e.Message);ShowUpdate(e.Message,tag);}
     }
     static bool IsYouTube(string url){
         var host=new Uri(url).Host;
@@ -504,10 +596,8 @@ sealed partial class Parcel : Form {
             return f.ShowDialog()==DialogResult.OK?input.Text:null;
         }
     }
-    void Settings(){
-        using(var f=new Form{Text="Parcel settings",StartPosition=FormStartPosition.CenterParent,ClientSize=new Size(445,248),BackColor=Cream,Font=Font,FormBorderStyle=FormBorderStyle.FixedDialog,MinimizeBox=false,MaximizeBox=false}){
+    void PopulateSettings(FlowLayoutPanel flow){
             string startup=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"Parcel.lnk");
-            var flow=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,Padding=new Padding(14),WrapContents=false};
             var check=new CheckBox{Text="Start with Windows",AutoSize=true,Checked=File.Exists(startup)};
             check.CheckedChanged+=(s,e)=> {
                 try {
@@ -531,9 +621,8 @@ sealed partial class Parcel : Form {
                 MessageBox.Show("Chrome disconnected.","Parcel");
             },Peach));
             flow.Controls.Add(ActionButton("Open log",OpenLog,Peach));
-            flow.Controls.Add(ActionButton("Update",CheckUpdate,Coral));
-            f.Controls.Add(flow);f.ShowDialog(this);
-        }
+            flow.Controls.Add(ActionButton("Check for updates",CheckUpdate,Coral));
+            flow.Controls.Add(updateActions);
     }
     void Connect(){
         string id=Prompt("Connect to Chrome","Enter the Parcel extension ID from chrome://extensions.","");

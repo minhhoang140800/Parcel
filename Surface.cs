@@ -14,7 +14,10 @@ sealed partial class Parcel {
     readonly ToolTip fileTips = new ToolTip();
     TextBox searchBox;
     string selectionAnchor;
-    bool moving;
+    bool moving, settingsOpen;
+    readonly Panel settingsPanel=new Panel();
+    readonly FlowLayoutPanel updateActions=new FlowLayoutPanel();
+    bool searchWasVisible;
 
     void BuildSurface() {
         Size=new Size(710,515);
@@ -35,7 +38,7 @@ sealed partial class Parcel {
         masthead.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         masthead.Controls.Add(new Label{Text="Parcel",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,Font=new Font(Font.FontFamily,19,FontStyle.Bold),Margin=Padding.Empty},0,0);
         var actions=new FlowLayoutPanel{AutoSize=true,Anchor=AnchorStyles.Right,WrapContents=false,Margin=Padding.Empty};
-        actions.Controls.Add(ActionButton("Search",()=>{searchBox.Visible=!searchBox.Visible;if(searchBox.Visible)searchBox.Focus();else searchBox.Clear();},Peach));
+        actions.Controls.Add(ActionButton("Search",()=>{if(settingsOpen)Settings();searchBox.Visible=!searchBox.Visible;if(searchBox.Visible)searchBox.Focus();else searchBox.Clear();},Peach));
         actions.Controls.Add(ActionButton("Settings",Settings,Peach));
         actions.Controls.Add(ActionButton("+ Add",Add,Coral));
         masthead.Controls.Add(actions,1,0);
@@ -51,7 +54,18 @@ sealed partial class Parcel {
         rows.Dock=DockStyle.Fill;rows.Margin=Padding.Empty;rows.Padding=new Padding(15,8,15,9);
         rows.FlowDirection=FlowDirection.TopDown;rows.WrapContents=false;rows.AutoScroll=true;
         rows.SizeChanged+=(sender,e)=>SetRowWidths();
-        content.Controls.Add(rows,0,3);
+        var body=new Panel{Dock=DockStyle.Fill,Margin=Padding.Empty};
+        body.Controls.Add(rows);
+        settingsPanel.Dock=DockStyle.Fill;settingsPanel.Visible=false;
+        body.Controls.Add(settingsPanel);
+        content.Controls.Add(body,0,3);
+        var version=new Label{Text="Parcel "+typeof(Parcel).Assembly.GetName().Version.ToString(3),Dock=DockStyle.Bottom,
+            Height=31,ForeColor=Color.DimGray,Padding=new Padding(15,0,0,0),TextAlign=ContentAlignment.MiddleLeft};
+        var settingsFlow=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new Padding(14,0,14,4)};
+        updateActions.AutoSize=true;updateActions.WrapContents=true;updateActions.MaximumSize=new Size(410,0);
+        PopulateSettings(settingsFlow);
+        settingsPanel.Controls.Add(settingsFlow);
+        settingsPanel.Controls.Add(version);
         fileMenu.BackColor=Cream;fileMenu.ForeColor=Teal;fileMenu.ShowImageMargin=false;fileMenu.Padding=new Padding(5);
         fileMenu.Font=Font;
         FormClosed+=(sender,e)=>{fileMenu.Dispose();fileTips.Dispose();};
@@ -59,6 +73,22 @@ sealed partial class Parcel {
         KeyDown+=(sender,e)=>{if(!searchBox.Focused)KeysFor(sender,e);};
     }
 
+    void Settings(){
+        settingsOpen=!settingsOpen;
+        if(settingsOpen){searchWasVisible=searchBox.Visible;searchBox.Hide();}
+        else searchBox.Visible=searchWasVisible;
+        rows.Visible=!settingsOpen;
+        settingsPanel.Visible=settingsOpen;
+        if(settingsOpen)settingsPanel.BringToFront();
+        UpdateSelection();
+    }
+    void ShowUpdate(string message,string tag){
+        foreach(Control old in updateActions.Controls.Cast<Control>().ToArray())old.Dispose();
+        updateActions.Controls.Add(new Label{Text=message,AutoSize=true,MaximumSize=new Size(385,0),Margin=new Padding(3,8,5,6)});
+        if(tag==null)return;
+        updateActions.Controls.Add(ActionButton("Update",()=>BeginInvoke(new Action(()=>ApplyUpdate(tag))),Coral));
+        updateActions.Controls.Add(ActionButton("Cancel",()=>BeginInvoke(new Action(()=>ShowUpdate("Update canceled.",null))),Cream));
+    }
     static SoftButton ActionButton(string text,Action action,Color fill) {
         var button=new SoftButton{Text=text,Fill=fill,Height=34,Width=Math.Max(47,TextRenderer.MeasureText(text,SystemFonts.MessageBoxFont).Width+20),Margin=new Padding(3,0,0,0)};
         button.Click+=(sender,e)=>action();
@@ -84,7 +114,7 @@ sealed partial class Parcel {
         foreach(var row in displayed.Values)row.SetSelected(checkedJobs.Contains(row.Job.Id));
         foreach(Control old in selection.Controls.Cast<Control>().ToArray())old.Dispose();
         var jobsPicked=Picked().ToArray();
-        selection.Visible=jobsPicked.Length>0;
+        selection.Visible=!settingsOpen&&jobsPicked.Length>0;
         if(jobsPicked.Length==0)return;
         bool complete=jobsPicked.All(j=>j.Status=="Complete");
         selection.Controls.Add(new Label{Text=jobsPicked.Length+" selected",AutoSize=true,Margin=new Padding(3,8,7,0)});
@@ -192,8 +222,9 @@ sealed partial class Parcel {
             menu.Fill=color;menu.BackColor=color;Invalidate();menu.Invalidate();
         }
         public void RefreshStatus(){
-            status.Text=SizeOf(Job.Total>0?Job.Total:Job.Bytes)+"  ·  "+owner.Status(Job);
-            if(Job.Status=="Failed"&&!String.IsNullOrEmpty(Job.Error))status.Text="Failed  ·  "+Job.Error;
+            status.Text=owner.Status(Job);
+            status.AccessibleName=status.Text;
+            owner.fileTips.SetToolTip(status,status.Text);
             Invalidate();
         }
         protected override void OnPaint(PaintEventArgs e){
