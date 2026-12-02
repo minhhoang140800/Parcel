@@ -29,7 +29,7 @@ sealed partial class Parcel {
         var content=new TableLayoutPanel{Dock=DockStyle.Fill,BackColor=Cream,ColumnCount=1,RowCount=4,Margin=Padding.Empty};
         content.RowStyles.Add(new RowStyle(SizeType.Absolute,68));
         content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        content.RowStyles.Add(new RowStyle(SizeType.Absolute,42));
+        content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         content.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         Controls.Add(content);
 
@@ -48,7 +48,7 @@ sealed partial class Parcel {
         searchBox.TextChanged+=(sender,e)=>Draw();
         content.Controls.Add(searchBox,0,1);
 
-        selection.AutoSize=false;selection.Dock=DockStyle.Fill;selection.Margin=new Padding(16,6,16,0);selection.Visible=false;
+        selection.AutoSize=false;selection.Height=40;selection.Dock=DockStyle.Fill;selection.Margin=new Padding(16,6,16,0);selection.Visible=false;
         content.Controls.Add(selection,0,2);
 
         rows.Dock=DockStyle.Fill;rows.Margin=Padding.Empty;rows.Padding=new Padding(15,8,15,9);
@@ -61,7 +61,7 @@ sealed partial class Parcel {
         content.Controls.Add(body,0,3);
         var version=new Label{Text="Parcel "+typeof(Parcel).Assembly.GetName().Version.ToString(3),Dock=DockStyle.Bottom,
             Height=31,ForeColor=Color.DimGray,Padding=new Padding(15,0,0,0),TextAlign=ContentAlignment.MiddleLeft};
-        var settingsFlow=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new Padding(14,0,14,4)};
+        var settingsFlow=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new Padding(14,12,14,4)};
         updateActions.AutoSize=true;updateActions.WrapContents=true;updateActions.MaximumSize=new Size(410,0);
         PopulateSettings(settingsFlow);
         settingsPanel.Controls.Add(settingsFlow);
@@ -71,6 +71,17 @@ sealed partial class Parcel {
         FormClosed+=(sender,e)=>{fileMenu.Dispose();fileTips.Dispose();};
         KeyPreview=true;
         KeyDown+=(sender,e)=>{if(!searchBox.Focused)KeysFor(sender,e);};
+        // Drop links from a browser or text from anywhere to queue them.
+        foreach(Control target in new Control[]{this,rows}){
+            target.AllowDrop=true;
+            target.DragEnter+=(sender,e)=>{if(!moving&&(e.Data.GetDataPresent(DataFormats.UnicodeText)||e.Data.GetDataPresent(DataFormats.Text)))e.Effect=DragDropEffects.Copy;};
+            target.DragDrop+=(sender,e)=>{
+                if(moving)return;
+                var text=e.Data.GetData(DataFormats.UnicodeText) as string??e.Data.GetData(DataFormats.Text) as string;
+                int n=AddText(text,false);
+                ShowToast(n>0?"Added "+n+(n==1?" download":" downloads"):"Drop an HTTP or HTTPS link.");
+            };
+        }
     }
 
     void Settings(){
@@ -137,7 +148,7 @@ sealed partial class Parcel {
         AddGroup("Needs attention",view.Where(j=>j.Status=="Paused"||j.Status=="Failed"));
         AddGroup("Queue",view.Where(j=>j.Status=="Queued"));
         AddGroup("Completed",view.Where(j=>j.Status=="Complete").Reverse());
-        if(rows.Controls.Count==0)rows.Controls.Add(new Label{Text=filter.Length==0?"No downloads":"No matches",Height=35,ForeColor=Color.DimGray,Margin=new Padding(4,11,0,0)});
+        if(rows.Controls.Count==0)rows.Controls.Add(new Label{Text=filter.Length==0?"No downloads yet."+Environment.NewLine+"Paste links with Ctrl+V, drop a link here, or use the Download button on a video in Chrome.":"No matches",Height=filter.Length==0?60:35,ForeColor=Color.DimGray,Margin=new Padding(4,11,0,0)});
         SetRowWidths();UpdateSelection();rows.ResumeLayout();
         rows.AutoScrollPosition=new Point(0,scroll);
     }
@@ -145,11 +156,25 @@ sealed partial class Parcel {
     void AddGroup(string title,IEnumerable<Job> group){
         var items=group.ToArray();
         if(items.Length==0)return;
-        rows.Controls.Add(new Label{Text=title,Height=26,Margin=new Padding(4,8,0,0),Font=new Font(Font,FontStyle.Bold),TextAlign=ContentAlignment.MiddleLeft});
+        var header=new Panel{Height=30,Margin=new Padding(4,6,0,0)};
+        header.Controls.Add(new Label{Text=title+"  ("+items.Length+")",Dock=DockStyle.Fill,Font=new Font(Font,FontStyle.Bold),TextAlign=ContentAlignment.MiddleLeft});
+        SoftButton extra=null;
+        if(title=="Completed")extra=ActionButton("Clear list",()=>BeginInvoke(new Action(ClearCompleted)),Cream);
+        else if(title=="Queue")extra=ActionButton("Pause queue",()=>BeginInvoke(new Action(()=>{foreach(var j in jobs.Where(j=>j.Status=="Queued"))j.Status="Paused";Save();Draw();})),Cream);
+        else if(title=="Needs attention"&&items.Length>1)extra=ActionButton("Resume all",()=>BeginInvoke(new Action(ResumeAll)),Cream);
+        if(extra!=null){extra.Height=28;extra.Dock=DockStyle.Right;header.Controls.Add(extra);extra.BringToFront();}
+        rows.Controls.Add(header);
         foreach(var job in items) {
             var row=new DownloadRow(this,job);displayed.Add(job.Id,row);rows.Controls.Add(row);
             fileTips.SetToolTip(row.NameLabel,job.Name);
         }
+    }
+    void ClearCompleted(){
+        var done=jobs.Where(j=>j.Status=="Complete").ToArray();
+        if(done.Length==0)return;
+        if(MessageBox.Show("Remove "+done.Length+" completed downloads from the list? Files stay on disk.","Clear list",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
+        foreach(var j in done)jobs.Remove(j);
+        Save();Draw();
     }
     void SetRowWidths(){
         int width=Math.Max(100,rows.ClientSize.Width-rows.Padding.Horizontal-16);
@@ -166,20 +191,33 @@ sealed partial class Parcel {
         public readonly Label NameLabel;
         readonly Label status;
         readonly CheckBox check;
+        readonly Label glyph;
         readonly SoftButton menu;
+        readonly SoftButton quick;
         bool updating;
         bool highlighted;
         Point press;
         public DownloadRow(Parcel owner,Job job) {
-            this.owner=owner;Job=job;Height=job==owner.running?66:55;Margin=new Padding(0,0,0,4);
+            this.owner=owner;Job=job;Height=owner.IsActive(job)?66:55;Margin=new Padding(0,0,0,4);
             BackColor=Cream;DoubleBuffered=true;
             check=new CheckBox{Location=new Point(11,16),Size=new Size(18,22),AccessibleName="Select "+job.Name};
-            var glyph=new Label{Text=job.Status=="Queued"?"⠿":job.Video||job.Name.EndsWith(".mp4",StringComparison.OrdinalIgnoreCase)?"▷":"▤",Location=new Point(33,12),Size=new Size(25,30),Font=new Font(Font.FontFamily,14),TextAlign=ContentAlignment.MiddleCenter,Cursor=job.Status=="Queued"?Cursors.Hand:Cursors.Default};
+            glyph=new Label{Text=job.Status=="Queued"?"⠿":job.Video||job.Name.EndsWith(".mp4",StringComparison.OrdinalIgnoreCase)?"▷":"▤",Location=new Point(33,12),Size=new Size(25,30),Font=new Font(Font.FontFamily,14),TextAlign=ContentAlignment.MiddleCenter,Cursor=job.Status=="Queued"?Cursors.Hand:Cursors.Default};
             NameLabel=new Label{Text=job.Name,Location=new Point(64,8),Height=22,AutoEllipsis=true,Font=new Font(Font,FontStyle.Bold)};
             status=new Label{Location=new Point(64,30),Height=20,AutoEllipsis=true,ForeColor=job.Status=="Failed"?Color.FromArgb(155,64,48):Color.FromArgb(103,92,85)};
             menu=ActionButton("⋯",()=>owner.MenuFor(job,menuReference()),Cream);
             menu.AccessibleName="Actions for "+job.Name;
             Controls.AddRange(new Control[]{check,glyph,NameLabel,status,menu});
+            string action=owner.IsActive(job)?"Pause":job.Status=="Failed"?"Retry":job.Status=="Paused"?"Resume":job.Status=="Complete"&&System.IO.File.Exists(job.Path)?"Show":null;
+            if(action!=null){
+                quick=ActionButton(action,()=>{
+                    if(action=="Pause")owner.PauseJob(job);
+                    else if(action=="Show")owner.OpenLocation(job.Path);
+                    else owner.ResumeJob(job);
+                },Peach);
+                quick.AccessibleName=action+" "+job.Name;
+                owner.fileTips.SetToolTip(quick,action=="Show"?"Show in folder":action);
+                Controls.Add(quick);
+            }
             check.Click+=(sender,e)=>{if(!updating)owner.SelectJob(job,true,(ModifierKeys&Keys.Shift)!=0);};
             foreach(Control control in new Control[]{this,glyph,NameLabel,status}){
                 control.MouseClick+=(sender,e)=>{
@@ -188,8 +226,15 @@ sealed partial class Parcel {
                 };
                 control.DoubleClick+=(sender,e)=>owner.OpenJob(job);
                 control.AllowDrop=true;
-                control.DragOver+=(sender,e)=>e.Effect=Job.Status=="Queued"&&e.Data.GetDataPresent("Parcel.Job")?DragDropEffects.Move:DragDropEffects.None;
+                control.DragOver+=(sender,e)=>e.Effect=e.Data.GetDataPresent("Parcel.Job")?(Job.Status=="Queued"?DragDropEffects.Move:DragDropEffects.None)
+                    :!owner.moving&&e.Data.GetDataPresent(DataFormats.UnicodeText)?DragDropEffects.Copy:DragDropEffects.None;
                 control.DragDrop+=(sender,e)=>{
+                    if(!e.Data.GetDataPresent("Parcel.Job")){
+                        var text=e.Data.GetData(DataFormats.UnicodeText) as string;
+                        int n=owner.AddText(text,false);
+                        owner.ShowToast(n>0?"Added "+n+(n==1?" download":" downloads"):"Drop an HTTP or HTTPS link.");
+                        return;
+                    }
                     var id=e.Data.GetData("Parcel.Job") as string;
                     var from=owner.jobs.FirstOrDefault(j=>j.Id==id);
                     if(from==null||from==Job||from.Status!="Queued"||Job.Status!="Queued")return;
@@ -213,13 +258,16 @@ sealed partial class Parcel {
         Control menuReference(){return menu;}
         void LayoutRow(){
             menu.Location=new Point(Math.Max(65,Width-menu.Width-7),8);
-            NameLabel.Width=status.Width=Math.Max(0,menu.Left-67);
+            int right=menu.Left;
+            if(quick!=null){quick.Location=new Point(Math.Max(65,menu.Left-quick.Width-4),8);right=quick.Left;}
+            NameLabel.Width=status.Width=Math.Max(0,right-69);
         }
         public void SetSelected(bool selected){
             updating=true;check.Checked=selected;updating=false;highlighted=selected;
-            var color=selected?Peach:Job==owner.running?ColorTranslator.FromHtml("#FFF0E6"):Cream;
-            foreach(var c in new Control[]{check,NameLabel,status})c.BackColor=color;
+            var color=selected?Peach:owner.IsActive(Job)?ColorTranslator.FromHtml("#FFF0E6"):Cream;
+            foreach(var c in new Control[]{check,glyph,NameLabel,status})c.BackColor=color;
             menu.Fill=color;menu.BackColor=color;Invalidate();menu.Invalidate();
+            if(quick!=null){quick.BackColor=color;quick.Invalidate();}
         }
         public void RefreshStatus(){
             status.Text=owner.Status(Job);
@@ -230,11 +278,11 @@ sealed partial class Parcel {
         protected override void OnPaint(PaintEventArgs e){
             base.OnPaint(e);
             e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
-            var fill=highlighted?Peach:Job==owner.running?ColorTranslator.FromHtml("#FFF0E6"):Cream;
+            var fill=highlighted?Peach:owner.IsActive(Job)?ColorTranslator.FromHtml("#FFF0E6"):Cream;
             if(Width<70||Height<20)return;
             using(var brush=new SolidBrush(fill))using(var shape=Rounded(new Rectangle(0,0,Width-1,Height-1),12))e.Graphics.FillPath(brush,shape);
-            if(Job==owner.running&&Job.Total>0){
-                int width=Width-78;int done=(int)(width*Math.Min(1,Math.Max(0,Job.Bytes/(double)Job.Total)));
+            if(owner.IsActive(Job)&&Job.Total>0){
+                int width=Math.Max(0,(quick!=null?quick.Left:menu.Left)-72);int done=(int)(width*Math.Min(1,Math.Max(0,Job.Bytes/(double)Job.Total)));
                 using(var track=new SolidBrush(Peach))using(var progress=new SolidBrush(Coral)){
                     e.Graphics.FillRectangle(track,64,Height-9,width,4);
                     e.Graphics.FillRectangle(progress,64,Height-9,done,4);
@@ -257,7 +305,7 @@ sealed partial class Parcel {
         protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);hover=true;Invalidate();}
         protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hover=false;Invalidate();}
         protected override void OnPaint(PaintEventArgs e){
-            e.Graphics.Clear(Parent==null?Cream:Parent.BackColor);
+            e.Graphics.Clear(BackColor);
             e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
             using(var shape=Rounded(new Rectangle(0,0,Width-1,Height-1),13))
             using(var brush=new SolidBrush(hover&&Enabled?ControlPaint.Dark(Fill,0.07f):Fill)){

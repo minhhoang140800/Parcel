@@ -1,11 +1,11 @@
-# Parcel 1.2.4 · Windows portable source build
+# Parcel 1.3.0 · Windows portable source build
 
 1. Giải nén vào thư mục cố định, ví dụ `C:\Tools\Parcel`.
 2. Chạy **Build.cmd**. Script dùng trình biên dịch .NET Framework 4.x của Windows để tạo và mở **Parcel.exe** ngay tại thư mục này. Các lần sau mở **Parcel.exe**. Không cần admin.
 3. Trong Chrome, mở `chrome://extensions` → **Developer mode** → **Load unpacked** → chọn thư mục **extension**. Copy **ID** của extension.
-4. Trong Parcel, vào **Settings → Connect to Chrome** và nhập ID. Pin extension rồi dùng **Test connection**. Để Parcel chạy trong khay hệ thống. Bạn có thể bật **Start with Windows** để tự chạy sau đăng nhập.
-5. Trong popup extension, nhập thư mục riêng cho profile nếu muốn. Bật **Send compatible file downloads to Parcel** để tự tiếp quản các lượt HTTP(S) GET có phản hồi attachment. Các trường hợp còn lại có thể dùng **Download with Parcel** ở menu chuột phải trên link trực tiếp. Phiên bản này không chuyển cookie đăng nhập sang app, nên link phụ thuộc cookie hoặc POST vẫn nên tải qua Chrome.
-6. Bản GitHub Release cho Windows x64 kèm yt-dlp, Deno và FFmpeg trong **tools**. Giải nén cả thư mục này. FFmpeg dùng để ghép track hình và tiếng. MP4 trực tiếp có thể tải không cần helper. Rê chuột ở góc trên phải video hoặc mở **Media on this page**. Nút Download trên player hiển thị các độ phân giải MP4 có thể tải. Chọn độ phân giải để đưa video vào hàng đợi.
+4. Trong Parcel, vào **Settings → Connect to Chrome**. Parcel tự dò ID của extension đã nạp từ thư mục **extension** (Chrome, Edge, Brave), bấm **OK**. Popup extension hiện **Connected** khi kết nối được. Để Parcel chạy trong khay hệ thống. Bạn có thể bật **Start with Windows** để tự chạy sau đăng nhập.
+5. Trong popup extension, mục **Settings** cho đặt thư mục riêng theo profile (để trống thì dùng thư mục trong Settings của Parcel). Bật **Send file downloads to Parcel** để tự tiếp quản lượt tải GET có `Content-Disposition: attachment` hoặc kiểu file nhị phân (zip, exe, iso, video...). Menu chuột phải có **Download with Parcel** trên link và **Download video with Parcel** trên video. Cookie đăng nhập của Chrome được chuyển sang Parcel cho từng lượt tải (trừ YouTube); lượt tải POST vẫn nên tải qua Chrome.
+6. Bản GitHub Release cho Windows x64 kèm yt-dlp, Deno và FFmpeg trong **tools**. Giải nén cả thư mục này. Rê chuột vào góc trên phải của video để hiện nút **Download**. Extension theo dõi request mạng của tab để bắt HLS (.m3u8), DASH (.mpd) và file video, kể cả player dùng `blob:`/MSE, đọc master playlist để liệt kê độ phân giải. Với YouTube, TikTok, Facebook, Instagram, X, Reddit, Vimeo... Parcel gửi link bài đăng cho yt-dlp. Popup **Media on this page** liệt kê mọi luồng đã bắt và có nút **Download video from this page** làm phương án dự phòng.
 
 ## Cập nhật từ bản cũ
 
@@ -17,15 +17,16 @@ Nếu video báo **Failed**, đọc lỗi ngay dưới tên file hoặc chọn *
 
 ## Sử dụng
 
-- Hàng đợi chạy từng lượt, kéo tên file đang chờ để sắp xếp.
+- Mặc định tải 3 file cùng lúc (đổi trong **Settings → Downloads at the same time**, 1-5). Kéo tên file đang chờ để sắp xếp. Mỗi dòng có nút nhanh **Pause / Resume / Retry / Show**; khay hệ thống có **Pause all / Resume all**.
+- **Ctrl+V** dán link từ clipboard, kéo-thả link vào cửa sổ, **Ctrl+N** mở hộp Add, **Ctrl+F** tìm. Link trang web (không phải file) tự chuyển sang tải video bằng yt-dlp và đặt tên theo tiêu đề video.
 - Checkbox, Ctrl+click và Shift+click để chọn file. Dấu **…** hoặc chuột phải mở menu. **Copy** và **Cut** chuyển danh sách file hoàn tất sang clipboard Windows để dán trong Explorer. **Delete** hỗ trợ bỏ khỏi danh sách hoặc đưa file hoàn tất vào Recycle Bin.
-- **Add** nhận URL từng dòng hoặc hai cột URL và tên file dán từ bảng tính.
+- **Add** nhận URL từng dòng hoặc hai cột URL và tên file dán từ bảng tính; hộp Add tự điền link đang có trong clipboard.
 - Tải xong hiển thị toast trong Parcel nếu đang có focus. Ở nền, thông báo khay Windows hiện tên file; bấm thông báo để mở vị trí file.
 - Khi rời vị trí đã giải nén, hãy tắt/bật lại **Start with Windows** và chạy **Connect to Chrome** để cập nhật đường dẫn. Dữ liệu và hàng đợi nằm trong `%LOCALAPPDATA%\Parcel`.
 
 ## Phạm vi bản này
 
-HTTP tải một kết nối và hỗ trợ resume nếu máy chủ xác nhận byte range phù hợp. Làm mới URL hiện qua nhập URL thay thế. Video dùng helper và chất lượng MP4 tự động. Chia đoạn động, trình chọn chất lượng và quét video theo từng trang chưa có. Thông báo nền dùng API khay Windows, khả năng hiển thị phụ thuộc cài đặt Windows. Gói này chứa mã nguồn và lệnh build; chưa có EXE dựng sẵn hoặc kiểm thử Windows thực tế.
+HTTP tải một kết nối/file và resume nếu máy chủ xác nhận byte range. Video dùng yt-dlp (tải 4 fragment song song cho HLS/DASH), ưu tiên H.264/AAC trong MP4 ở cùng độ phân giải. Chưa có chia đoạn đa kết nối cho HTTP, giới hạn tốc độ và lập lịch. Video DRM (Netflix, Disney+...) không tải được. Cookie lưu trong hàng đợi được mã hoá DPAPI theo tài khoản Windows và xoá khi tải xong. Biến môi trường `PARCEL_DATA` cho chạy một hồ sơ thử riêng (dữ liệu và hàng đợi tách khỏi bản đang dùng).
 
 ## Cập nhật qua GitHub
 

@@ -3,15 +3,49 @@
 <meta charset="utf-8">
 <title>Parcel</title>
 <style>
-*{box-sizing:border-box}body{margin:0;width:330px;color:#203739;background:#fffcf9;font:14px Segoe UI,sans-serif}header{display:flex;align-items:center;gap:9px;background:#fbe3d4;padding:11px 15px;font-weight:650;font-size:18px}main{padding:14px;display:grid;gap:11px}label{display:grid;gap:5px}input[type=text]{font:inherit;padding:7px 8px;border:1px solid #e7d6ca;border-radius:7px;width:100%}button{font:inherit;border:0;background:#fbe3d4;border-radius:8px;padding:7px 9px;cursor:pointer;color:#203739}button:hover{background:#f39278}nav{display:flex;gap:5px;flex-wrap:wrap}.check{display:flex;gap:5px;align-items:center}#media{display:grid;gap:5px}#status{overflow-wrap:anywhere;color:#084859}
+*{box-sizing:border-box}
+body{margin:0;width:340px;color:#203739;background:#fffcf9;font:14px Segoe UI,sans-serif}
+header{display:flex;align-items:center;gap:9px;background:#fbe3d4;padding:10px 14px;font-weight:650;font-size:17px}
+header span{flex:1}
+#link{font:12px Segoe UI,sans-serif;color:#5d6f70}
+#link.ok::before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:#3b8b6e;margin-right:5px}
+#link.bad::before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:#c0563f;margin-right:5px}
+main{padding:12px 14px 14px;display:grid;gap:10px}
+h2{margin:4px 0 0;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:#7a6a60}
+label{display:grid;gap:5px}
+input[type=text]{font:inherit;padding:7px 8px;border:1px solid #e7d6ca;border-radius:7px;width:100%;background:#fff}
+button{font:inherit;border:0;background:#fbe3d4;border-radius:8px;padding:6px 10px;cursor:pointer;color:#203739}
+button:hover{background:#f6cdb7}
+button.primary{background:#f39278}
+button.primary:hover{background:#ec7f62}
+nav{display:flex;gap:6px;flex-wrap:wrap}
+.check{display:flex;gap:6px;align-items:center}
+#media{display:grid;gap:6px}
+.item{border:1px solid #f0e2d8;border-radius:9px;padding:8px 9px;display:grid;gap:6px}
+.item b{font-weight:600}
+.item small{color:#7a6a60;overflow-wrap:anywhere}
+.qualities{display:flex;gap:5px;flex-wrap:wrap}
+.empty{color:#7a6a60;line-height:1.4}
+#status{overflow-wrap:anywhere;color:#084859;min-height:1em}
+details summary{cursor:pointer;color:#7a6a60;font-size:12px;text-transform:uppercase;letter-spacing:.04em;font-weight:600}
+details[open] summary{margin-bottom:8px}
+details .settings{display:grid;gap:9px}
 </style>
-<header><img src="icon32.png" width="27" height="27" alt="">Parcel</header>
+<header><img src="icon32.png" width="26" height="26" alt=""><span>Parcel</span><small id="link">Checking…</small></header>
 <main>
-<label>Download folder<input id="folder" type="text" placeholder="Windows Downloads folder"></label>
-<label class="check"><input id="capture" type="checkbox"> Send compatible file downloads to Parcel</label>
-<nav><button id="save">Save</button><button id="test">Test connection</button><button id="open">Open Parcel</button><button id="update">Update</button></nav>
-<strong>Media on this page</strong><div id="media"></div>
+<h2>Media on this page</h2>
+<div id="media"></div>
+<button id="page" class="primary">Download video from this page</button>
 <small id="status" role="status"></small>
+<details>
+<summary>Settings</summary>
+<div class="settings">
+<label>Download folder<input id="folder" type="text" placeholder="Use Parcel's folder"></label>
+<label class="check"><input id="capture" type="checkbox"> Send file downloads to Parcel</label>
+<label class="check"><input id="button" type="checkbox"> Show Download button on videos on <span id="site">this site</span></label>
+<nav><button id="save">Save</button><button id="open">Open Parcel</button><button id="update">Update</button></nav>
+</div>
+</details>
 </main>
 <script src="popup.js"></script>
 </html>

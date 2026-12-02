@@ -11,90 +11,237 @@ async function native(message) {
   return reply;
 }
 
-async function send(url, name, page, video = false, height = 0) {
-  if (!http(url)) throw new Error('This address cannot be downloaded.');
-  const {folder = ''} = await chrome.storage.local.get('folder');
-  return native({op:'download',url,name,page,video,folder,height});
+// Chrome cookies in Netscape format, so Parcel and yt-dlp can open pages that need your sign-in.
+async function cookiesFor(urls) {
+  const found = new Map();
+  for (const url of new Set(urls.filter(http))) {
+    try {
+      for (const c of await chrome.cookies.getAll({url})) found.set(c.domain + '\t' + c.path + '\t' + c.name, c);
+    } catch {}
+  }
+  if (!found.size) return '';
+  const lines = ['# Netscape HTTP Cookie File'];
+  for (const c of found.values()) {
+    const domain = c.hostOnly ? c.domain.replace(/^\./, '') : (c.domain.startsWith('.') ? c.domain : '.' + c.domain);
+    lines.push([domain, c.hostOnly ? 'FALSE' : 'TRUE', c.path || '/', c.secure ? 'TRUE' : 'FALSE',
+      Math.floor(c.expirationDate || 0), c.name, c.value].join('\t'));
+  }
+  return lines.join('\n');
 }
 
+function cleanTitle(title) {
+  return String(title || '').replace(/^\(\d+\+?\)\s*/, '')
+    .replace(/\s*[-|·–—]\s*(YouTube|Facebook|Instagram|TikTok|X|Twitter|Vimeo|Dailymotion|Reddit|Twitch)\s*$/i, '')
+    .trim().slice(0, 140);
+}
+
+async function send(url, name, page, video = false, height = 0, extra = []) {
+  if (!http(url)) throw new Error('This address cannot be downloaded.');
+  const {folder = ''} = await chrome.storage.local.get('folder');
+  const cookies = youtube(url) ? '' : await cookiesFor([url, page, ...extra]);
+  return native({op:'download', url, name, page, video, folder, height, cookies, agent:navigator.userAgent});
+}
+
+// ---- Download capture -------------------------------------------------------
+const BINARY = /^(application\/(octet-stream|zip|x-zip|x-zip-compressed|x-rar|x-rar-compressed|vnd\.rar|x-7z-compressed|x-msdownload|x-msi|x-ms-installer|x-iso9660-image|x-apple-diskimage|x-tar|gzip|x-gzip|x-bzip2|vnd\.android\.package-archive|vnd\.microsoft\.portable-executable)|video\/|audio\/)/i;
 const attachments = new Map();
+
+// ---- Media detection --------------------------------------------------------
+const SEGMENT = /\.(ts|m4s|m4a|aac|vtt|webvtt|key|jpg|png)(?:[?#]|$)|[?&](bytestart|byterange|range)=|\/(seg|segment|frag|fragment|chunk)[-_]?\d/i;
+const FILE_EXT = /\.(mp4|m4v|webm|mov|mkv|flv)(?:[?#]|$)/i;
+const SKIP_HOST = /(^|\.)(googlevideo\.com|doubleclick\.net|googlesyndication\.com|imasdk\.googleapis\.com)$/i;
+
+function headerMap(details) {
+  return Object.fromEntries((details.responseHeaders || []).map(h => [h.name.toLowerCase(), h.value || '']));
+}
+function sizeOf(headers) {
+  const range = /\/(\d+)\s*$/.exec(headers['content-range'] || '');
+  if (range) return Number(range[1]);
+  const length = Number(headers['content-length'] || 0);
+  return Number.isFinite(length) ? length : 0;
+}
+
 chrome.webRequest.onHeadersReceived.addListener(details => {
-  if (details.method === 'GET' && http(details.url)) {
-    const headers = Object.fromEntries((details.responseHeaders || []).map(h => [h.name.toLowerCase(),h.value]));
-    if (/attachment/i.test(headers['content-disposition'] || '') &&
-        !headers['set-cookie'] && !headers['www-authenticate']) {
-      attachments.set(details.url,Date.now());
-      if(attachments.size>256)attachments.delete(attachments.keys().next().value);
-    }
-    const type=headers['content-type'] || '';
-    const stream=/mpegurl/i.test(type)||/\.m3u8(?:[?#]|$)/i.test(details.url) ||
-      /dash\+xml/i.test(type)||/\.mpd(?:[?#]|$)/i.test(details.url);
-    const direct=/^video\/mp4/i.test(type) && /\.mp4(?:[?#]|$)/i.test(details.url);
-    if(details.tabId>=0 && (stream||direct) && !/googlevideo\.com/i.test(new URL(details.url).hostname))
-      record(details.tabId,details.url,stream).catch(()=>{});
+  if (details.method !== 'GET' || !http(details.url)) return;
+  const headers = headerMap(details);
+  const type = (headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+  if (!headers['www-authenticate'] && (/attachment/i.test(headers['content-disposition'] || '') || BINARY.test(type))) {
+    attachments.set(details.url, Date.now());
+    if (attachments.size > 256) attachments.delete(attachments.keys().next().value);
   }
+}, {urls:['http://*/*','https://*/*']}, ['responseHeaders']);
+
+// onResponseStarted also fires for responses served from Chrome's cache, unlike onHeadersReceived.
+chrome.webRequest.onResponseStarted.addListener(details => {
+  if (details.method !== 'GET' || !http(details.url)) return;
+  const headers = headerMap(details);
+  const type = (headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+  if (details.tabId < 0 || details.statusCode >= 400) return;
+  let hostname;
+  try { hostname = new URL(details.url).hostname; } catch { return; }
+  if (SKIP_HOST.test(hostname)) return;
+  const url = details.url;
+  let kind = null;
+  if (/mpegurl/.test(type) || (/\.m3u8(?:[?#]|$)/i.test(url) && !/^text\/html/.test(type))) kind = 'hls';
+  else if (/dash\+xml/.test(type) || /\.mpd(?:[?#]|$)/i.test(url)) kind = 'dash';
+  else if ((/^video\//.test(type) && type !== 'video/mp2t') || (FILE_EXT.test(url) && /^(video\/|application\/octet-stream|binary\/)/.test(type))) kind = 'file';
+  if (!kind) return;
+  const size = sizeOf(headers);
+  if (kind === 'file') {
+    if (SEGMENT.test(url)) return;
+    if (size > 0 && size < 300 * 1024) return; // previews, ads and thumbnails
+  }
+  record(details.tabId, {url, kind, size, type, frame: details.frameId, at: Date.now()}).catch(() => {});
 }, {urls:['http://*/*','https://*/*']}, ['responseHeaders']);
 
 const mediaKey = tab => 'media:' + tab;
 let mediaWrites = Promise.resolve();
-function record(tab,url,stream) {
-  const work=mediaWrites.catch(()=>{}).then(async()=>{
-    const key=mediaKey(tab);
-    const entries=(await chrome.storage.session.get(key))[key] || [];
-    const next=[{url,stream},...entries.filter(e=>e.url!==url)].slice(0,15);
-    await chrome.storage.session.set({[key]:next});
+function updateTab(tab, change) {
+  const work = mediaWrites.catch(() => {}).then(async () => {
+    const key = mediaKey(tab);
+    const entries = (await chrome.storage.session.get(key))[key] || [];
+    const next = change(entries);
+    if (next) {
+      await chrome.storage.session.set({[key]: next});
+      badge(tab, visible(next).length);
+    }
   });
-  mediaWrites=work;
+  mediaWrites = work;
   return work;
 }
+function sameFile(a, b) {
+  if (a.url === b.url) return true;
+  if (a.kind !== 'file' || b.kind !== 'file') return false;
+  try { const x = new URL(a.url), y = new URL(b.url); return x.origin + x.pathname === y.origin + y.pathname; }
+  catch { return false; }
+}
+async function record(tab, entry) {
+  let fresh = false;
+  await updateTab(tab, entries => {
+    const old = entries.find(e => sameFile(e, entry));
+    if (old && old.url === entry.url && Date.now() - old.at < 5000) return null;
+    fresh = !old || old.url !== entry.url;
+    return [{...old, ...entry}, ...entries.filter(e => !sameFile(e, entry))].slice(0, 30);
+  });
+  if (fresh && entry.kind === 'hls') inspectPlaylist(tab, entry.url).catch(() => {});
+}
+// Hide variant playlists that belong to a master playlist.
+function visible(entries) {
+  const children = new Set(entries.flatMap(e => e.children || []));
+  return entries.filter(e => !children.has(e.url));
+}
+function badge(tab, count) {
+  chrome.action.setBadgeBackgroundColor({tabId: tab, color: '#F39278'}).catch(() => {});
+  chrome.action.setBadgeText({tabId: tab, text: count ? String(count) : ''}).catch(() => {});
+}
+async function inspectPlaylist(tab, url) {
+  const response = await fetch(url, {credentials: 'include'});
+  if (!response.ok) return;
+  const text = (await response.text()).slice(0, 2 * 1024 * 1024);
+  if (!text.startsWith('#EXTM3U')) return;
+  const info = {drm: /METHOD=SAMPLE-AES|KEYFORMAT="(com\.apple\.streamingkeydelivery|urn:uuid)/i.test(text)};
+  const lines = text.split(/\r?\n/);
+  if (/#EXT-X-STREAM-INF/i.test(text)) {
+    const heights = new Set(), children = [];
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const media = /^#EXT-X-MEDIA:.*URI="([^"]+)"/i.exec(line);
+      if (media) { try { children.push(new URL(media[1], url).href); } catch {} }
+      if (!/^#EXT-X-STREAM-INF/i.test(line)) continue;
+      const resolution = /RESOLUTION=\d+x(\d+)/i.exec(line);
+      if (resolution) heights.add(Number(resolution[1]));
+      const next = lines.slice(i + 1).find(l => l.trim() && !l.startsWith('#'));
+      if (next) { try { children.push(new URL(next.trim(), url).href); } catch {} }
+    }
+    Object.assign(info, {master: true, heights: [...heights].sort((a, b) => b - a), children});
+  } else {
+    const duration = lines.reduce((sum, l) => sum + (Number((/^#EXTINF:([\d.]+)/.exec(l) || [])[1]) || 0), 0);
+    if (duration) info.duration = Math.round(duration);
+  }
+  await updateTab(tab, entries => entries.map(e => e.url === url ? {...e, ...info} : e));
+}
+async function mediaFor(tab, frame) {
+  const items = visible((await chrome.storage.session.get(mediaKey(tab)))[mediaKey(tab)] || []).filter(e => !e.drm);
+  if (frame === undefined) return items;
+  const own = items.filter(e => e.frame === frame);
+  return own.length ? own : items;
+}
+
 chrome.tabs.onRemoved.addListener(id => chrome.storage.session.remove(mediaKey(id)));
-chrome.tabs.onUpdated.addListener((id,change) => {
-  if(change.status==='loading') chrome.storage.session.remove(mediaKey(id));
+chrome.tabs.onUpdated.addListener((id, change) => {
+  if (change.status === 'loading') { chrome.storage.session.remove(mediaKey(id)); badge(id, 0); }
 });
+
 chrome.downloads.onCreated.addListener(async item => {
-  const {capture=false} = await chrome.storage.local.get('capture');
-  const url=item.finalUrl || item.url;
-  if(!capture || !http(url) || item.incognito || item.state!=='in_progress') return;
-  const seen=attachments.get(url);
-  if(!seen || Date.now()-seen>20000) return;
+  const {capture = false} = await chrome.storage.local.get('capture');
+  const url = item.finalUrl || item.url;
+  if (!capture || !http(url) || item.incognito || item.state !== 'in_progress') return;
+  const seen = attachments.get(url) || attachments.get(item.url);
+  if (!seen || Date.now() - seen > 20000) return;
   attachments.delete(url);
   try { await chrome.downloads.pause(item.id); } catch { return; }
   try {
-    await send(url,item.filename?.split(/[\\/]/).pop() || '',item.referrer || '');
+    await send(url, item.filename?.split(/[\\/]/).pop() || '', item.referrer || '');
   } catch {
-    await chrome.downloads.resume(item.id).catch(()=>{});
+    await chrome.downloads.resume(item.id).catch(() => {});
     return;
   }
-  await chrome.downloads.cancel(item.id).catch(()=>{});
+  await chrome.downloads.cancel(item.id).catch(() => {});
+  await chrome.downloads.erase({id: item.id}).catch(() => {});
 });
-chrome.runtime.onInstalled.addListener(()=>{
-  chrome.contextMenus.create({id:'parcel-link',title:'Download with Parcel',contexts:['link']});
+
+chrome.runtime.onInstalled.addListener(async () => {
+  await chrome.contextMenus.removeAll();
+  chrome.contextMenus.create({id:'parcel-link', title:'Download with Parcel', contexts:['link']});
+  chrome.contextMenus.create({id:'parcel-video', title:'Download video with Parcel', contexts:['video']});
+  // Put the player button on tabs that were already open.
+  for (const tab of await chrome.tabs.query({url:['http://*/*','https://*/*']})) {
+    chrome.scripting.executeScript({target:{tabId:tab.id, allFrames:true}, files:['player.js']}).catch(() => {});
+  }
 });
-chrome.contextMenus.onClicked.addListener((info,tab)=>{
-  if(info.menuItemId==='parcel-link' && !tab?.incognito)
-    send(info.linkUrl,'',info.pageUrl,youtube(info.linkUrl)).catch(async e=>{
-      await chrome.action.setBadgeText({text:'!',tabId:tab.id});
-      await chrome.action.setTitle({title:e.message,tabId:tab.id});
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  if (tab?.incognito) return;
+  let job;
+  if (info.menuItemId === 'parcel-link') job = send(info.linkUrl, '', info.pageUrl, youtube(info.linkUrl));
+  else if (info.menuItemId === 'parcel-video') {
+    const direct = http(info.srcUrl);
+    job = send(direct ? info.srcUrl : (info.frameUrl || info.pageUrl), cleanTitle(tab?.title), info.frameUrl || info.pageUrl, true, 0, [tab?.url]);
+  }
+  job?.then(() => chrome.action.setBadgeText({text:'✓', tabId:tab.id}).catch(() => {}),
+    async e => {
+      await chrome.action.setBadgeText({text:'!', tabId:tab.id});
+      await chrome.action.setTitle({title:e.message, tabId:tab.id});
     });
 });
-chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
-  if(sender.id!==chrome.runtime.id || sender.tab?.incognito) return;
-  (async()=>{
-    if(msg.op==='ping'||msg.op==='show'||(msg.op==='update'&&!sender.tab))return native({op:msg.op});
-    if(msg.op==='video'&&sender.tab&&!http(sender.url))throw new Error('Unsupported page.');
-    if(msg.op==='formats'){
-      if(!http(msg.url))throw new Error('Invalid video address.');
-      return native({op:'formats',url:msg.url});
+
+chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+  if (sender.id !== chrome.runtime.id || sender.tab?.incognito) return;
+  (async () => {
+    if (msg.op === 'ping' || msg.op === 'show' || (msg.op === 'update' && !sender.tab)) return native({op:msg.op});
+    if (sender.tab && !http(sender.url)) throw new Error('Unsupported page.');
+    const topPage = sender.tab?.url || msg.page || '';
+    const framePage = sender.tab ? (sender.url || topPage) : topPage;
+    if (msg.op === 'formats') {
+      if (!http(msg.url)) throw new Error('Invalid video address.');
+      const page = msg.kind === 'stream' ? framePage : topPage;
+      const cookies = youtube(msg.url) ? '' : await cookiesFor([msg.url, page, topPage]);
+      return native({op:'formats', url:msg.url, page, cookies, agent:navigator.userAgent});
     }
-    if(msg.op==='video')return send(msg.url,String(msg.title||'Video').slice(0,140),sender.tab?.url||msg.page||'',msg.resolve!==false,Number.isInteger(msg.height)?msg.height:0);
-    if(msg.op==='media'){
-      const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
-      if(!tab||tab.incognito)return {ok:true,items:[]};
-      const key=mediaKey(tab.id);
-      const items=(await chrome.storage.session.get(key))[key] || [];
-      return {ok:true,items:youtube(tab.url)?[{url:tab.url,stream:true},...items]:items,page:tab.url||''};
+    if (msg.op === 'video') {
+      const page = msg.kind === 'stream' ? framePage : topPage;
+      const title = cleanTitle(msg.title || sender.tab?.title) || 'Video';
+      return send(msg.url, title, page, msg.resolve !== false, Number.isInteger(msg.height) ? msg.height : 0, [topPage]);
+    }
+    if (msg.op === 'streams') {
+      if (!sender.tab) return {ok:true, items:[]};
+      return {ok:true, items: await mediaFor(sender.tab.id, sender.frameId)};
+    }
+    if (msg.op === 'media') {
+      const [tab] = await chrome.tabs.query({active:true, currentWindow:true});
+      if (!tab || tab.incognito) return {ok:true, items:[]};
+      return {ok:true, items: await mediaFor(tab.id), page: tab.url || '', title: cleanTitle(tab.title)};
     }
     throw new Error('Unknown action.');
-  })().then(respond,e=>respond({ok:false,error:e.message}));
+  })().then(respond, e => respond({ok:false, error:e.message}));
   return true;
 });

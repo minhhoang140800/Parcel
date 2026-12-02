@@ -1,146 +1,284 @@
 (() => {
-  let video, button, hideTimer, updateFrame;
-  const isYoutube = /(^|\.)youtube(?:-nocookie)?\.com$/i.test(location.hostname);
+  if (window.__parcelPlayer) return;
+  window.__parcelPlayer = true;
+  const alive = () => { try { return !!chrome.runtime?.id; } catch { return false; } };
+  let video, hideTimer, updateFrame, shadowVideos = [], shadowScan = 0, hiddenHere = false;
+  const readHidden = list => { hiddenHere = (list || []).includes(location.hostname); if (hiddenHere) { closePanel(); overlay.style.display = 'none'; } };
+  try {
+    chrome.storage.local.get('hiddenSites').then(v => readHidden(v.hiddenSites)).catch(() => {});
+    chrome.storage.onChanged.addListener((change, area) => { if (area === 'local' && change.hiddenSites) readHidden(change.hiddenSites.newValue); });
+  } catch {}
+
+  // Sites where yt-dlp reads the page link better than the raw stream.
+  const SITES = [
+    {host:/(^|\.)youtube(?:-nocookie)?\.com$|^youtu\.be$/i, page:/^\/(watch|shorts\/|embed\/|live\/)/, link:/\/(watch\?v=|shorts\/)[\w-]+/},
+    {host:/(^|\.)tiktok\.com$/i, page:/^\/@[^/]+\/(video|photo)\/\d+/, link:/\/@[^/]+\/video\/\d+/},
+    {host:/(^|\.)facebook\.com$|^fb\.watch$/i, page:/\/(videos|reel|watch|share\/[vr])\/|[?&]v=\d/, link:/\/(videos\/|reel\/|watch\/?\?v=|share\/[vr]\/)/},
+    {host:/(^|\.)instagram\.com$/i, page:/^\/(p|reels?|tv)\/[\w-]+/, link:/\/(p|reels?|tv)\/[\w-]+/},
+    {host:/(^|\.)(twitter|x)\.com$/i, page:/\/status\/\d+/, link:/\/status\/\d+/},
+    {host:/(^|\.)reddit\.com$/i, page:/\/comments\/\w+/, link:/\/comments\/\w+/},
+    {host:/(^|\.)threads\.(net|com)$/i, page:/\/post\/[\w-]+/, link:/\/post\/[\w-]+/},
+    {host:/(^|\.)(vimeo\.com|dailymotion\.com|bilibili\.com|bilibili\.tv|twitch\.tv|streamable\.com|9gag\.com|tumblr\.com|pinterest\.[a-z.]+|linkedin\.com|rumble\.com|bitchute\.com|odysee\.com|kick\.com|ok\.ru|vk\.com|weibo\.com|douyin\.com|zingmp3\.vn|soundcloud\.com)$/i}
+  ];
+  const site = SITES.find(s => s.host.test(location.hostname));
   const majorPlayer = element => {
-    const box=element.getBoundingClientRect();
-    return box.width>=235&&box.height>=125;
+    const box = element.getBoundingClientRect();
+    return box.width >= 200 && box.height >= 110 && getComputedStyle(element).visibility !== 'hidden';
   };
-  const overlay=document.createElement('div');
-  overlay.style.cssText='all:initial;position:fixed;z-index:2147483647;display:none';
-  const shadow=overlay.attachShadow({mode:'closed'});
-  button=document.createElement('button');
-  button.type='button';
-  const label=document.createElement('span');
-  const icon=document.createElementNS('http://www.w3.org/2000/svg','svg');
-  icon.setAttribute('viewBox','0 0 24 24');
-  icon.setAttribute('width','15');
-  icon.setAttribute('height','15');
-  icon.setAttribute('aria-hidden','true');
-  icon.style.flexShrink='0';
-  const silhouette=document.createElementNS(icon.namespaceURI,'path');
-  silhouette.setAttribute('fill','currentColor');
-  silhouette.setAttribute('d','M10 2a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v8h3a.7.7 0 0 1 .53 1.16l-5 5.8a.7.7 0 0 1-1.06 0l-5-5.8A.7.7 0 0 1 7 10h3zM2 16h3v5h14v-5h3v5a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3z');
+
+  const overlay = document.createElement('div');
+  overlay.dataset.parcel = 'player';
+  overlay.style.cssText = 'all:initial;position:fixed;z-index:2147483647;display:none';
+  const shadow = overlay.attachShadow({mode:'closed'});
+  const button = document.createElement('button');
+  button.type = 'button';
+  const label = document.createElement('span');
+  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  icon.setAttribute('viewBox', '0 0 24 24');
+  icon.setAttribute('width', '15');
+  icon.setAttribute('height', '15');
+  icon.setAttribute('aria-hidden', 'true');
+  icon.style.flexShrink = '0';
+  const silhouette = document.createElementNS(icon.namespaceURI, 'path');
+  silhouette.setAttribute('fill', 'currentColor');
+  silhouette.setAttribute('d', 'M10 2a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v8h3a.7.7 0 0 1 .53 1.16l-5 5.8a.7.7 0 0 1-1.06 0l-5-5.8A.7.7 0 0 1 7 10h3zM2 16h3v5h14v-5h3v5a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3z');
   icon.append(silhouette);
-  label.textContent='Download';
-  button.append(icon,label);
-  button.style.cssText='display:inline-flex;align-items:center;gap:6px;cursor:pointer;border:0;border-radius:9px;background:#F39278;color:#203739;font:600 13px Segoe UI,sans-serif;padding:8px 12px;box-shadow:0 3px 13px #0003';
-  const panel=document.createElement('div');
-  panel.hidden=true;
-  panel.style.cssText='position:absolute;right:0;top:calc(100% + 5px);min-width:160px;max-width:260px;max-height:270px;overflow:auto;background:#fffcf9;color:#203739;border:1px solid #ead7cc;border-radius:10px;box-shadow:0 6px 18px #0003;padding:5px;font:13px Segoe UI,sans-serif';
-  shadow.append(button,panel);
-  let generation=0;
-  let cached=null;
-  function closePanel(){
+  label.textContent = 'Download';
+  button.append(icon, label);
+  button.title = 'Download with Parcel';
+  button.style.cssText = 'display:inline-flex;align-items:center;gap:6px;cursor:pointer;border:0;border-radius:9px;background:#F39278;color:#203739;font:600 13px Segoe UI,sans-serif;padding:8px 12px;box-shadow:0 2px 8px #0003';
+  const panel = document.createElement('div');
+  panel.hidden = true;
+  panel.style.cssText = 'position:absolute;right:0;top:calc(100% + 5px);min-width:190px;max-width:300px;max-height:300px;overflow:auto;background:#fffcf9;color:#203739;border:1px solid #ead7cc;border-radius:10px;box-shadow:0 6px 18px #0003;padding:5px;font:13px Segoe UI,sans-serif';
+  shadow.append(button, panel);
+  let generation = 0;
+  const cache = new Map();
+
+  function teardown() { overlay.remove(); document.removeEventListener('pointermove', onMove, {passive:true}); }
+  function closePanel() {
     generation++;
-    panel.hidden=true;
-    button.setAttribute('aria-expanded','false');
+    panel.hidden = true;
+    button.setAttribute('aria-expanded', 'false');
   }
-  button.setAttribute('aria-expanded','false');
-  document.addEventListener('pointerdown',e=>{if(e.target!==overlay&&!panel.hidden){closePanel();hide();}},true);
-  shadow.addEventListener('keydown',e=>{if(e.key==='Escape'){closePanel();button.focus();}});
-  function note(text){
-    const item=document.createElement('div');
-    item.style.cssText='padding:7px 9px;overflow-wrap:anywhere';
-    item.textContent=text;
+  button.setAttribute('aria-expanded', 'false');
+  document.addEventListener('pointerdown', e => { if (e.target !== overlay && !panel.hidden) { closePanel(); hide(); } }, true);
+  shadow.addEventListener('keydown', e => { if (e.key === 'Escape') { closePanel(); button.focus(); } });
+  function note(text) {
+    const item = document.createElement('div');
+    item.style.cssText = 'padding:7px 9px;overflow-wrap:anywhere;line-height:1.35';
+    item.textContent = text;
     panel.replaceChildren(item);
   }
-  function choice(text,action){
-    const item=document.createElement('button');
-    item.type='button';
-    item.style.cssText='display:block;width:100%;background:transparent;color:inherit;border:0;text-align:left;border-radius:6px;padding:7px 9px;cursor:pointer;font:inherit';
-    item.textContent=text;
-    item.onpointerenter=()=>item.style.background='#fbe3d4';
-    item.onpointerleave=()=>item.style.background='transparent';
-    item.onclick=e=>{if(e.isTrusted)action();};
+  function heading(text) {
+    const item = document.createElement('div');
+    item.style.cssText = 'padding:6px 9px 3px;color:#7a6a60;font-size:11px;text-transform:uppercase;letter-spacing:.04em';
+    item.textContent = text;
     panel.append(item);
   }
-  function tiktokPost(address){
-    try {
-      const url=new URL(address,location.href);
-      if(/(^|\.)tiktok\.com$/i.test(url.hostname)&&/^\/@[^/]+\/(video|photo)\/\d+/.test(url.pathname))return url.origin+url.pathname;
-    } catch {}
+  function choice(text, action, hint) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.style.cssText = 'display:flex;justify-content:space-between;gap:12px;width:100%;background:transparent;color:inherit;border:0;text-align:left;border-radius:6px;padding:7px 9px;cursor:pointer;font:inherit';
+    const main = document.createElement('span');
+    main.textContent = text;
+    item.append(main);
+    if (hint) {
+      const side = document.createElement('span');
+      side.style.color = '#7a6a60';
+      side.textContent = hint;
+      item.append(side);
+    }
+    item.onpointerenter = () => item.style.background = '#fbe3d4';
+    item.onpointerleave = () => item.style.background = 'transparent';
+    item.onclick = e => { if (e.isTrusted) action(); };
+    panel.append(item);
+  }
+  function message(error) {
+    const text = String(error?.message || error || '');
+    if (/context invalidated|Receiving end does not exist/i.test(text)) return 'Parcel was updated. Refresh this page.';
+    if (/native messaging host|not found|Specified native/i.test(text)) return 'Parcel is not connected. Open Parcel, then Settings > Connect to Chrome.';
+    return text || 'Parcel unavailable.';
+  }
+  async function ask(request) {
+    if (!alive()) throw new Error('context invalidated');
+    const reply = await chrome.runtime.sendMessage(request);
+    if (!reply?.ok) throw new Error(reply?.error || 'Parcel unavailable.');
+    return reply;
+  }
+
+  // Finds the permalink of the post that holds this video (feeds show many videos on one page).
+  function permalink(element) {
+    if (!site?.page) return null;
+    if (site.page.test(location.pathname + location.search)) return location.href;
+    let node = element;
+    for (let depth = 0; node && depth < 18; depth++, node = node.parentElement || node.getRootNode()?.host) {
+      if (!node.querySelectorAll) continue;
+      const links = [...new Set([...node.querySelectorAll('a[href]')].map(a => a.href).filter(h => {
+        try { const u = new URL(h); return site.host.test(u.hostname) && site.link.test(u.pathname + u.search); } catch { return false; }
+      }))];
+      if (links.length === 1) return links[0];
+      if (links.length > 1) return null;
+    }
     return null;
   }
-  function videoAddress(element){
-    if(isYoutube)return /^(\/watch|\/shorts\/|\/embed\/|\/live\/)/.test(location.pathname)?{url:location.href,resolve:true}:null;
-    const media=element.currentSrc;
-    if(/^https?:\/\//i.test(media||''))return {url:media,resolve:/\.(m3u8|mpd)([?#]|$)/i.test(media)};
-    if(/(^|\.)tiktok\.com$/i.test(location.hostname)){
-      const card=element.closest('article,[data-e2e="recommend-list-item-container"],[data-e2e="feed-video"]');
-      const matches=card?[...new Set([...card.querySelectorAll('a[href]')].map(a=>tiktokPost(a.href)).filter(Boolean))]:[];
-      const url=tiktokPost(location.href)||(matches.length===1?matches[0]:null);
-      return url?{url,resolve:true}:null;
+  async function sources(element) {
+    const media = element.currentSrc || element.src || '';
+    if (site) {
+      if (!site.page) return {page: {url: location.href}};
+      const link = permalink(element);
+      return link ? {page: {url: link}} : {missing: true};
     }
-    return {url:location.href,resolve:true};
+    if (/^https?:\/\//i.test(media) && !/\.(m3u8|mpd)([?#]|$)/i.test(media)) return {file: {url: media}};
+    let streams = [];
+    try { streams = (await ask({op:'streams'})).items || []; } catch (e) { if (/invalidated/i.test(e.message)) throw e; }
+    if (/^https?:\/\//i.test(media)) streams = [{url: media, kind: /\.mpd/i.test(media) ? 'dash' : 'hls'}, ...streams.filter(s => s.url !== media)];
+    return {streams, page: {url: location.href}};
   }
-  function position(){
-    if(!video?.isConnected||!majorPlayer(video)){closePanel();overlay.style.display='none';return;}
-    const parent=document.fullscreenElement||document.documentElement;
-    if(overlay.parentNode!==parent&&parent!==video) parent.append(overlay);
-    const r=video.getBoundingClientRect();
-    overlay.style.top=Math.max(4,r.top+8)+'px';
-    overlay.style.left=Math.max(4,Math.min(innerWidth-8,r.right-8)-overlay.offsetWidth)+'px';
-  }
-  function hide(){clearTimeout(hideTimer);hideTimer=setTimeout(()=>{if(panel.hidden&&!overlay.matches(':hover')&&!overlay.matches(':focus-within'))overlay.style.display='none';},300);}
-  document.addEventListener('pointermove',e=>{
-    if(updateFrame)return;
-    const x=e.clientX,y=e.clientY;
-    updateFrame=requestAnimationFrame(()=>{
-      updateFrame=0;
-      if(!panel.hidden||overlay.matches(':hover')||overlay.matches(':focus-within'))return;
-      const target=document.elementsFromPoint(x,y);
-      video=[...document.querySelectorAll('video')].find(v=>{
-        if(!majorPlayer(v))return false;
-        const b=v.getBoundingClientRect();
-        return x>=b.right-165&&x<=b.right+8&&y>=b.top-8&&y<=b.top+65&&target.some(t=>t===v||(t!==document.body&&t!==document.documentElement&&t.contains(v)));
-      });
-      if(video){
-        clearTimeout(hideTimer);
-        overlay.style.display='block';position();
-      }else hide();
-    });
-  },{passive:true});
-  overlay.addEventListener('pointerleave',hide);
-  addEventListener('scroll',position,true);
-  addEventListener('resize',position);
-  button.addEventListener('click',async e=>{
-    if(!e.isTrusted||!video)return;
-    if(!panel.hidden){closePanel();return;}
-    const request=videoAddress(video);
-    const title=document.title;
-    panel.hidden=false;
-    button.setAttribute('aria-expanded','true');
-    const ticket=++generation;
-    if(!request){note('Open the individual video post first.');return;}
-    async function download(height){
-      note('Adding to queue…');
-      try{
-        const reply=await chrome.runtime.sendMessage({op:'video',...request,title,height});
-        if(ticket!==generation)return;
-        if(!reply?.ok)throw new Error(reply?.error||'Parcel unavailable');
-        note('Added to queue');
-        setTimeout(()=>{if(ticket===generation){closePanel();hide();}},1400);
-      }catch(error){if(ticket===generation)note(error.message);}
-    }
-    if(!request.resolve){
-      panel.replaceChildren();
-      choice(video.videoHeight?video.videoHeight+'p':'Download',()=>download(0));
-      return;
-    }
-    note('Loading resolutions…');
-    try {
-      let heights;
-      if(cached?.url===request.url&&Date.now()-cached.at<120000)heights=cached.heights;
-      else {
-        const reply=await chrome.runtime.sendMessage({op:'formats',url:request.url});
-        if(ticket!==generation)return;
-        if(!reply?.ok)throw new Error(reply?.error||'Could not load resolutions.');
-        heights=reply.heights;
-        if(heights.length)cached={url:request.url,heights,at:Date.now()};
+
+  function videoInRoot(root, x, y) {
+    for (const element of root.elementsFromPoint(x, y)) {
+      if (element instanceof HTMLVideoElement) return element;
+      if (element.shadowRoot && element.shadowRoot !== root) {
+        const inner = videoInRoot(element.shadowRoot, x, y);
+        if (inner) return inner;
       }
-      panel.replaceChildren();
-      if(!heights.length){note('No compatible resolutions found.');return;}
-      for(const height of heights)choice(height+'p',()=>download(height));
-    }catch(error){if(ticket===generation)note(error.message);}
+    }
+    return null;
+  }
+  function allVideos() {
+    if (Date.now() - shadowScan > 2500) {
+      shadowScan = Date.now();
+      shadowVideos = [];
+      const walk = root => {
+        for (const element of root.querySelectorAll('*')) if (element.shadowRoot) {
+          shadowVideos.push(...element.shadowRoot.querySelectorAll('video'));
+          walk(element.shadowRoot);
+        }
+      };
+      try { walk(document); } catch {}
+    }
+    return [...document.querySelectorAll('video'), ...shadowVideos];
+  }
+  function videoAt(x, y) {
+    const hit = videoInRoot(document, x, y);
+    if (hit && majorPlayer(hit)) return hit;
+    // Player controls often cover the video and catch the pointer.
+    return allVideos().find(v => {
+      if (!v.isConnected || !majorPlayer(v)) return false;
+      const b = v.getBoundingClientRect();
+      return x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
+    });
+  }
+
+  function position() {
+    if (!video?.isConnected || !majorPlayer(video)) { closePanel(); overlay.style.display = 'none'; return; }
+    const parent = document.fullscreenElement || document.documentElement;
+    if (overlay.parentNode !== parent && parent !== video) parent.append(overlay);
+    const r = video.getBoundingClientRect();
+    overlay.style.top = Math.max(4, r.top + 10) + 'px';
+    overlay.style.left = Math.max(4, Math.min(innerWidth - 8, r.right - 10) - overlay.offsetWidth) + 'px';
+  }
+  function hide() {
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => {
+      if (panel.hidden && !overlay.matches(':hover') && !overlay.matches(':focus-within')) overlay.style.display = 'none';
+    }, 700);
+  }
+  function onMove(e) {
+    if (updateFrame) return;
+    const x = e.clientX, y = e.clientY;
+    updateFrame = requestAnimationFrame(() => {
+      updateFrame = 0;
+      if (!alive()) { teardown(); return; }
+      if (hiddenHere) return;
+      if (!panel.hidden || overlay.matches(':hover') || overlay.matches(':focus-within')) return;
+      let found = videoAt(x, y);
+      // Show only when the pointer is in the top-right corner of the player, where the button sits.
+      if (found) {
+        const b = found.getBoundingClientRect();
+        if (!(x >= b.right - 165 && x <= b.right + 8 && y >= b.top - 8 && y <= b.top + 65)) found = null;
+      }
+      if (found) {
+        video = found;
+        clearTimeout(hideTimer);
+        overlay.style.display = 'block';
+        position();
+      } else hide();
+    });
+  }
+  document.addEventListener('pointermove', onMove, {passive:true});
+  overlay.addEventListener('pointerleave', hide);
+  addEventListener('scroll', position, true);
+  addEventListener('resize', position);
+  document.addEventListener('fullscreenchange', position);
+
+  const title = () => window.top === window ? document.title : '';
+  button.addEventListener('click', async e => {
+    if (!e.isTrusted || !video) return;
+    if (!panel.hidden) { closePanel(); return; }
+    panel.hidden = false;
+    button.setAttribute('aria-expanded', 'true');
+    const ticket = ++generation;
+    const target = video;
+    async function download(request) {
+      note('Adding to queue…');
+      try {
+        await ask({op:'video', title: title(), ...request});
+        if (ticket !== generation) return;
+        note('Added to Parcel');
+        setTimeout(() => { if (ticket === generation) { closePanel(); hide(); } }, 1400);
+      } catch (error) { if (ticket === generation) note(message(error)); }
+    }
+    async function resolutions(url, kind) {
+      const key = kind + url;
+      const hit = cache.get(key);
+      if (hit && Date.now() - hit.at < 120000) return hit.heights;
+      const heights = (await ask({op:'formats', url, kind})).heights || [];
+      if (heights.length) cache.set(key, {heights, at: Date.now()});
+      return heights;
+    }
+    note('Looking for the video…');
+    try {
+      const found = await sources(target);
+      if (ticket !== generation) return;
+      if (found.missing) {
+        note('Could not tell which post this video belongs to. Open the post itself for the best result.');
+        choice('Try this page link', () => showPage(location.href));
+        return;
+      }
+      if (found.file) {
+        panel.replaceChildren();
+        choice(target.videoHeight ? target.videoHeight + 'p' : 'Download', () => download({url: found.file.url, resolve: false, kind: 'stream'}), 'MP4');
+        return;
+      }
+      const streams = found.streams || [];
+      if (streams.length) {
+        panel.replaceChildren();
+        for (const [index, s] of streams.slice(0, 6).entries()) {
+          const type = s.kind === 'dash' ? 'DASH' : s.kind === 'file' ? 'File' : 'HLS';
+          if (streams.length > 1) heading(type + ' ' + (index + 1) + (s.duration ? ' · ' + Math.floor(s.duration / 60) + ':' + String(s.duration % 60).padStart(2, '0') : ''));
+          if (s.heights?.length) for (const h of s.heights) choice(h + 'p', () => download({url: s.url, height: h, kind: 'stream', resolve: s.kind !== 'file'}), type);
+          else choice('Best quality', () => download({url: s.url, kind: 'stream', resolve: s.kind !== 'file'}), type);
+        }
+        heading('Other');
+        choice('Find with page link', () => showPage(found.page.url));
+        return;
+      }
+      await showPage(found.page.url);
+    } catch (error) { if (ticket === generation) note(message(error)); }
+
+    async function showPage(url) {
+      note('Loading resolutions…');
+      try {
+        const heights = await resolutions(url, 'page');
+        if (ticket !== generation) return;
+        panel.replaceChildren();
+        if (!heights.length) { note('No downloadable video found yet. Play the video for a few seconds, then try again.'); return; }
+        for (const h of heights) choice(h + 'p', () => download({url, height: h, kind: 'page'}));
+      } catch (error) {
+        if (ticket !== generation) return;
+        note(/Play the video|No downloadable/i.test(error.message) ? 'No downloadable video found yet. Play the video for a few seconds, then try again.' : message(error));
+      }
+    }
   });
 })();

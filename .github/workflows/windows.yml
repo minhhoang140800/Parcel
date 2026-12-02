@@ -11,7 +11,7 @@ jobs:
         shell: pwsh
         run: |
           $compiler = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-          & $compiler /nologo /target:winexe /optimize+ /codepage:65001 /win32icon:Parcel.ico /out:Parcel.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:Microsoft.VisualBasic.dll Parcel.cs Surface.cs
+          & $compiler /nologo /target:winexe /optimize+ /codepage:65001 /win32icon:Parcel.ico /out:Parcel.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:Microsoft.VisualBasic.dll /r:System.Security.dll Parcel.cs Surface.cs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Validate Chrome extension
         shell: pwsh
