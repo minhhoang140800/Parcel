@@ -1,4 +1,6 @@
-# Parcel 1.3.1 · Windows portable source build
+# Parcel 1.3.2 · Windows portable source build
+
+Cập nhật: Parcel tự kiểm tra bản mới khi mở và mỗi 12 giờ, hiện dải "Update now". Bấm là tải bản nhẹ, kiểm SHA-256, thay file và tự mở lại; extension tự Reload. yt-dlp tự cập nhật mỗi tuần.
 
 Cài trên máy mới: giải nén **Parcel-Setup.zip** (khoảng 115 KB), mở **Parcel.exe** và làm theo **HUONG DAN.txt**. Lần chạy đầu Parcel tự tải yt-dlp, Deno, FFmpeg (kiểm SHA-256) và tự kết nối Chrome nhờ ID extension cố định `npifhmnbgikofepebjognkedpbgijfbi`.
 

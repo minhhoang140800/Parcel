@@ -154,25 +154,4 @@ sealed partial class Parcel {
             try{BeginInvoke(new Action(UpdateGuide));}catch(InvalidOperationException){}
         }){IsBackground=true}.Start();
     }
-    // yt-dlp's own updater uses public GitHub releases and needs no sign-in.
-    void UpdateVideoHelper(string note){
-        ShowUpdate(note+" Updating yt-dlp…",null);
-        new Thread(()=>{
-            string message;
-            try {
-                var tool=VideoTool("yt-dlp.exe");
-                if(!File.Exists(tool))throw new IOException("yt-dlp is not installed yet.");
-                var info=new ProcessStartInfo(tool,"--ignore-config -U"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
-                using(var p=Process.Start(info)){
-                    var output=p.StandardOutput.ReadToEndAsync();var errors=p.StandardError.ReadToEndAsync();
-                    if(!p.WaitForExit(120000)){KillTree(p);throw new IOException("yt-dlp update timed out.");}
-                    var lines=(output.Result+"\n"+errors.Result).Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries);
-                    Log("UPDATE",String.Join(" | ",lines));
-                    var last=lines.LastOrDefault(l=>l.IndexOf("yt-dlp",StringComparison.OrdinalIgnoreCase)>=0)??lines.LastOrDefault()??"";
-                    message=p.ExitCode==0?"yt-dlp: "+last.Trim():"yt-dlp update failed. Open the log for details.";
-                }
-            } catch(Exception e){message=e.Message;}
-            try{BeginInvoke(new Action(()=>ShowUpdate(note+" "+message,null)));}catch(InvalidOperationException){}
-        }){IsBackground=true}.Start();
-    }
 }

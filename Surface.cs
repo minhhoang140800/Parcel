@@ -19,6 +19,9 @@ sealed partial class Parcel {
     readonly Panel guide=new Panel();
     readonly Label guideText=new Label();
     FlowLayoutPanel guideActions;
+    SoftButton updateNow;
+    static readonly Font BoldFont=new Font("Segoe UI",10,FontStyle.Bold);
+    static readonly Font GlyphFont=new Font("Segoe UI",14);
     readonly FlowLayoutPanel updateActions=new FlowLayoutPanel();
     bool searchWasVisible;
 
@@ -39,7 +42,10 @@ sealed partial class Parcel {
         var masthead=new TableLayoutPanel{Dock=DockStyle.Fill,BackColor=Peach,ColumnCount=2,Padding=new Padding(16,10,14,9),Margin=Padding.Empty};
         masthead.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         masthead.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        masthead.Controls.Add(new Label{Text="Parcel",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,Font=new Font(Font.FontFamily,19,FontStyle.Bold),Margin=Padding.Empty},0,0);
+        var brand=new FlowLayoutPanel{AutoSize=true,WrapContents=false,Anchor=AnchorStyles.Left,Margin=Padding.Empty};
+        brand.Controls.Add(new PictureBox{Image=new Icon(Icon,32,32).ToBitmap(),SizeMode=PictureBoxSizeMode.Zoom,Size=new Size(32,32),Margin=new Padding(0,4,10,0)});
+        brand.Controls.Add(new Label{Text="Parcel",AutoSize=true,Font=new Font(Font.FontFamily,19,FontStyle.Bold),Margin=Padding.Empty});
+        masthead.Controls.Add(brand,0,0);
         var actions=new FlowLayoutPanel{AutoSize=true,Anchor=AnchorStyles.Right,WrapContents=false,Margin=Padding.Empty};
         actions.Controls.Add(ActionButton("Search",()=>{if(settingsOpen)Settings();searchBox.Visible=!searchBox.Visible;if(searchBox.Visible)searchBox.Focus();else searchBox.Clear();},Peach));
         actions.Controls.Add(ActionButton("Settings",Settings,Peach));
@@ -51,8 +57,9 @@ sealed partial class Parcel {
         searchBox.TextChanged+=(sender,e)=>Draw();
         content.Controls.Add(searchBox,0,1);
 
-        selection.AutoSize=false;selection.Height=40;selection.Dock=DockStyle.Fill;selection.Margin=new Padding(16,6,16,0);selection.Visible=false;
-        content.Controls.Add(selection,0,2);
+        // The selection bar sits at the bottom so the list never moves when items are selected.
+        selection.AutoSize=false;selection.Height=48;selection.Dock=DockStyle.Bottom;selection.Padding=new Padding(16,7,16,5);selection.Visible=false;
+        selection.BackColor=ColorTranslator.FromHtml("#FFF3EA");
 
         rows.Dock=DockStyle.Fill;rows.Margin=Padding.Empty;rows.Padding=new Padding(15,8,15,9);
         rows.FlowDirection=FlowDirection.TopDown;rows.WrapContents=false;rows.AutoScroll=true;
@@ -68,8 +75,11 @@ sealed partial class Parcel {
         guideActions.Controls.Add(ActionButton("Copy chrome://extensions",()=>{Clipboard.SetText("chrome://extensions");ShowToast("Copied. Paste it in the Chrome address bar.");},Coral));
         guideActions.Controls.Add(ActionButton("Copy extension folder",()=>{Clipboard.SetText(System.IO.Path.Combine(Root,"extension"));ShowToast("Copied. Paste it in the Load unpacked folder box.");},Peach));
         guideActions.Controls.Add(ActionButton("Open folder",()=>System.Diagnostics.Process.Start("explorer.exe",Arg(System.IO.Path.Combine(Root,"extension"))),Peach));
+        updateNow=ActionButton("Update now",()=>{if(offeredTag!=null)ApplyUpdate(offeredTag);},Coral);
+        updateNow.Visible=false;guideActions.Controls.Add(updateNow);
         guide.Controls.Add(guideText);guide.Controls.Add(guideActions);
         body.Controls.Add(guide);
+        body.Controls.Add(selection);
         rows.BringToFront();settingsPanel.BringToFront();
         content.Controls.Add(body,0,3);
         var version=new Label{Text="Parcel "+typeof(Parcel).Assembly.GetName().Version.ToString(3),Dock=DockStyle.Bottom,
@@ -99,11 +109,14 @@ sealed partial class Parcel {
 
     void UpdateGuide(){
         bool setup=!extensionLoaded;
+        bool update=offeredTag!=null&&!applyingUpdate;
         string helpers=helperBusy?(helperStatus??"Preparing video helpers")+"  ·  one-time download of yt-dlp, Deno and FFmpeg":null;
-        string text=setup?"Connect Parcel to Chrome (one time): open chrome://extensions, turn on Developer mode, click Load unpacked and choose the Parcel extension folder. Parcel links up by itself."
+        string text=update?"Parcel "+offeredTag.Substring(1)+" is available. It installs in a few seconds and reopens by itself."
+            :setup?"Connect Parcel to Chrome (one time): open chrome://extensions, turn on Developer mode, click Load unpacked and choose the Parcel extension folder. Parcel links up by itself."
             +(helpers!=null?Environment.NewLine+helpers:""):helpers;
-        guideActions.Visible=setup;
-        guide.Height=setup?(helpers!=null?122:104):40;
+        foreach(Control c in guideActions.Controls)c.Visible=update?c==updateNow:setup&&c!=updateNow;
+        guideActions.Visible=setup||update;
+        guide.Height=update?84:setup?(helpers!=null?122:104):40;
         if(guideText.Text!=(text??""))guideText.Text=text??"";
         guide.Visible=text!=null&&!settingsOpen;
     }
@@ -155,7 +168,12 @@ sealed partial class Parcel {
         var copy=ActionButton("Copy",()=>ClipboardJobs(Picked().ToArray(),false),Cream);copy.Enabled=complete;
         var cut=ActionButton("Cut",()=>ClipboardJobs(Picked().ToArray(),true),Cream);cut.Enabled=complete;
         selection.Controls.Add(copy);selection.Controls.Add(cut);
-        selection.Controls.Add(ActionButton("Delete",()=>BeginInvoke(new Action(()=>DeleteJobs(Picked().ToArray()))),Peach));
+        var remove=ActionButton("Remove",()=>BeginInvoke(new Action(()=>RemoveJobs(Picked().ToArray()))),Peach);
+        fileTips.SetToolTip(remove,"Remove from the list. Files stay on disk.");
+        selection.Controls.Add(remove);
+        var delete=ActionButton("Delete",()=>BeginInvoke(new Action(()=>DeleteJobs(Picked().ToArray()))),Peach);
+        fileTips.SetToolTip(delete,"Move the files to the Recycle Bin and remove them from the list.");
+        selection.Controls.Add(delete);
         selection.Controls.Add(ActionButton("Clear",()=>BeginInvoke(new Action(()=>{checkedJobs.Clear();UpdateSelection();})),Cream));
     }
     void Draw(){
@@ -180,7 +198,7 @@ sealed partial class Parcel {
         var items=group.ToArray();
         if(items.Length==0)return;
         var header=new Panel{Height=30,Margin=new Padding(4,6,0,0)};
-        header.Controls.Add(new Label{Text=title+"  ("+items.Length+")",Dock=DockStyle.Fill,Font=new Font(Font,FontStyle.Bold),TextAlign=ContentAlignment.MiddleLeft});
+        header.Controls.Add(new Label{Text=title+"  ("+items.Length+")",Dock=DockStyle.Fill,Font=BoldFont,TextAlign=ContentAlignment.MiddleLeft});
         SoftButton extra=null;
         if(title=="Completed")extra=ActionButton("Clear list",()=>BeginInvoke(new Action(ClearCompleted)),Cream);
         else if(title=="Queue")extra=ActionButton("Pause queue",()=>BeginInvoke(new Action(()=>{foreach(var j in jobs.Where(j=>j.Status=="Queued"))j.Status="Paused";Save();Draw();})),Cream);
@@ -224,8 +242,8 @@ sealed partial class Parcel {
             this.owner=owner;Job=job;Height=owner.IsActive(job)?66:55;Margin=new Padding(0,0,0,4);
             BackColor=Cream;DoubleBuffered=true;
             check=new CheckBox{Location=new Point(11,16),Size=new Size(18,22),AccessibleName="Select "+job.Name};
-            glyph=new Label{Text=job.Status=="Queued"?"⠿":job.Video||job.Name.EndsWith(".mp4",StringComparison.OrdinalIgnoreCase)?"▷":"▤",Location=new Point(33,12),Size=new Size(25,30),Font=new Font(Font.FontFamily,14),TextAlign=ContentAlignment.MiddleCenter,Cursor=job.Status=="Queued"?Cursors.Hand:Cursors.Default};
-            NameLabel=new Label{Text=job.Name,Location=new Point(64,8),Height=22,AutoEllipsis=true,Font=new Font(Font,FontStyle.Bold)};
+            glyph=new Label{Text=job.Status=="Queued"?"⠿":job.Video||job.Name.EndsWith(".mp4",StringComparison.OrdinalIgnoreCase)?"▷":"▤",Location=new Point(33,12),Size=new Size(25,30),Font=GlyphFont,TextAlign=ContentAlignment.MiddleCenter,Cursor=job.Status=="Queued"?Cursors.Hand:Cursors.Default};
+            NameLabel=new Label{Text=job.Name,Location=new Point(64,8),Height=22,AutoEllipsis=true,Font=BoldFont};
             status=new Label{Location=new Point(64,30),Height=20,AutoEllipsis=true,ForeColor=job.Status=="Failed"?Color.FromArgb(155,64,48):Color.FromArgb(103,92,85)};
             menu=ActionButton("⋯",()=>owner.MenuFor(job,menuReference()),Cream);
             menu.AccessibleName="Actions for "+job.Name;

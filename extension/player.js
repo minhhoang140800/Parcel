@@ -1,6 +1,44 @@
 (() => {
   if (window.__parcelPlayer) return;
+  // Shrinks a picture of the download into the bottom-right corner, where Parcel lives in the tray.
+  function parcelFly(rect, name, source) {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const box = rect || {left: innerWidth / 2 - 120, top: innerHeight / 2 - 68, width: 240, height: 136};
+    let node;
+    if (source && source.videoWidth) {
+      node = document.createElement('canvas');
+      node.width = Math.min(480, source.videoWidth);
+      node.height = Math.round(node.width * source.videoHeight / source.videoWidth);
+      try { node.getContext('2d').drawImage(source, 0, 0, node.width, node.height); } catch { node = null; }
+    }
+    if (!node) {
+      node = document.createElement('div');
+      node.textContent = name || 'Download';
+      node.style.cssText = 'display:flex;align-items:center;justify-content:center;padding:14px;box-sizing:border-box;background:#fffcf9;color:#084859;font:600 14px Segoe UI,sans-serif;text-align:center;overflow:hidden;border:1px solid #ead7cc';
+    }
+    node.style.position = 'fixed';
+    node.style.left = box.left + 'px';
+    node.style.top = box.top + 'px';
+    node.style.width = box.width + 'px';
+    node.style.height = box.height + 'px';
+    node.style.zIndex = '2147483647';
+    node.style.pointerEvents = 'none';
+    node.style.borderRadius = '10px';
+    node.style.boxShadow = '0 6px 20px rgba(0,0,0,.25)';
+    node.style.transformOrigin = 'center';
+    (document.fullscreenElement || document.documentElement).append(node);
+    const dx = innerWidth - 36 - (box.left + box.width / 2);
+    const dy = innerHeight - 12 - (box.top + box.height / 2);
+    const scale = Math.max(0.06, 56 / Math.max(box.width, box.height));
+    node.animate([
+      {transform: 'translate(0,0) scale(1)', opacity: 1},
+      {transform: `translate(${dx * 0.35}px,${dy * 0.2}px) scale(${(1 + scale) / 2})`, opacity: 0.9, offset: 0.45},
+      {transform: `translate(${dx}px,${dy}px) scale(${scale})`, opacity: 0}
+    ], {duration: 900, easing: 'cubic-bezier(.55,0,.75,.2)', fill: 'forwards'}).onfinish = () => node.remove();
+  }
+  
   window.__parcelPlayer = true;
+  window.__parcelFly = (...args) => parcelFly(...args); // lets the worker and tests reuse the effect in this isolated world
   const alive = () => { try { return !!chrome.runtime?.id; } catch { return false; } };
   let video, hideTimer, updateFrame, shadowVideos = [], shadowScan = 0, hiddenHere = false;
   const readHidden = list => { hiddenHere = (list || []).includes(location.hostname); if (hiddenHere) { closePanel(); overlay.style.display = 'none'; } };
@@ -226,6 +264,8 @@
         await ask({op:'video', title: title(), ...request});
         if (ticket !== generation) return;
         note('Added to Parcel');
+        const r = target.getBoundingClientRect();
+        parcelFly({left: r.left, top: r.top, width: r.width, height: r.height}, document.title, target);
         setTimeout(() => { if (ticket === generation) { closePanel(); hide(); } }, 1400);
       } catch (error) { if (ticket === generation) note(message(error)); }
     }

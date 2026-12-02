@@ -187,8 +187,80 @@ chrome.downloads.onCreated.addListener(async item => {
     return;
   }
   await chrome.downloads.cancel(item.id).catch(() => {});
+  flyIn(undefined, item.filename?.split(/[\\/]/).pop());
   await chrome.downloads.erase({id: item.id}).catch(() => {});
 });
+
+// Shrinks a picture of the download into the bottom-right corner, where Parcel lives in the tray.
+function parcelFly(rect, name, source) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const box = rect || {left: innerWidth / 2 - 120, top: innerHeight / 2 - 68, width: 240, height: 136};
+  let node;
+  if (source && source.videoWidth) {
+    node = document.createElement('canvas');
+    node.width = Math.min(480, source.videoWidth);
+    node.height = Math.round(node.width * source.videoHeight / source.videoWidth);
+    try { node.getContext('2d').drawImage(source, 0, 0, node.width, node.height); } catch { node = null; }
+  }
+  if (!node) {
+    node = document.createElement('div');
+    node.textContent = name || 'Download';
+    node.style.cssText = 'display:flex;align-items:center;justify-content:center;padding:14px;box-sizing:border-box;background:#fffcf9;color:#084859;font:600 14px Segoe UI,sans-serif;text-align:center;overflow:hidden;border:1px solid #ead7cc';
+  }
+  node.style.position = 'fixed';
+  node.style.left = box.left + 'px';
+  node.style.top = box.top + 'px';
+  node.style.width = box.width + 'px';
+  node.style.height = box.height + 'px';
+  node.style.zIndex = '2147483647';
+  node.style.pointerEvents = 'none';
+  node.style.borderRadius = '10px';
+  node.style.boxShadow = '0 6px 20px rgba(0,0,0,.25)';
+  node.style.transformOrigin = 'center';
+  (document.fullscreenElement || document.documentElement).append(node);
+  const dx = innerWidth - 36 - (box.left + box.width / 2);
+  const dy = innerHeight - 12 - (box.top + box.height / 2);
+  const scale = Math.max(0.06, 56 / Math.max(box.width, box.height));
+  node.animate([
+    {transform: 'translate(0,0) scale(1)', opacity: 1},
+    {transform: `translate(${dx * 0.35}px,${dy * 0.2}px) scale(${(1 + scale) / 2})`, opacity: 0.9, offset: 0.45},
+    {transform: `translate(${dx}px,${dy}px) scale(${scale})`, opacity: 0}
+  ], {duration: 900, easing: 'cubic-bezier(.55,0,.75,.2)', fill: 'forwards'}).onfinish = () => node.remove();
+}
+
+// Plays the shrink effect in a tab for downloads that start from a menu, the popup or a captured Chrome download.
+async function flyIn(tabId, name) {
+  if (tabId === undefined) {
+    const [tab] = await chrome.tabs.query({active: true, currentWindow: true}).catch(() => []);
+    tabId = tab?.id;
+  }
+  if (tabId === undefined) return;
+  chrome.scripting.executeScript({target: {tabId}, func: parcelFly, args: [null, String(name || 'Download').slice(0, 90), null]}).catch(() => {});
+}
+
+// After Parcel updates itself the extension files on disk are new; reload once so Chrome runs them.
+function newer(a, b) {
+  const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number);
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+}
+async function checkAppVersion() {
+  const {versionCheckedAt = 0} = await chrome.storage.session.get('versionCheckedAt');
+  if (Date.now() - versionCheckedAt < 10 * 60 * 1000) return;
+  await chrome.storage.session.set({versionCheckedAt: Date.now()});
+  try {
+    const reply = await chrome.runtime.sendNativeMessage(host, {op: 'ping'});
+    const app = reply?.version, mine = chrome.runtime.getManifest().version;
+    if (!app || !newer(app, mine)) return;
+    const {reloadedFor} = await chrome.storage.local.get('reloadedFor');
+    if (reloadedFor === app) return;
+    await chrome.storage.local.set({reloadedFor: app});
+    chrome.runtime.reload();
+  } catch {}
+}
+checkAppVersion();
+chrome.alarms?.create('parcel-version', {periodInMinutes: 30});
+chrome.alarms?.onAlarm.addListener(alarm => { if (alarm.name === 'parcel-version') checkAppVersion(); });
 
 chrome.runtime.onInstalled.addListener(async () => {
   await chrome.contextMenus.removeAll();
@@ -207,7 +279,7 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     const direct = http(info.srcUrl);
     job = send(direct ? info.srcUrl : (info.frameUrl || info.pageUrl), cleanTitle(tab?.title), info.frameUrl || info.pageUrl, true, 0, [tab?.url]);
   }
-  job?.then(() => chrome.action.setBadgeText({text:'✓', tabId:tab.id}).catch(() => {}),
+  job?.then(() => { chrome.action.setBadgeText({text:'✓', tabId:tab.id}).catch(() => {}); flyIn(tab.id, info.linkUrl ? (() => { try { return decodeURIComponent(info.linkUrl.split(/[?#]/)[0].split('/').pop()); } catch { return ''; } })() : tab.title); },
     async e => {
       await chrome.action.setBadgeText({text:'!', tabId:tab.id});
       await chrome.action.setTitle({title:e.message, tabId:tab.id});
@@ -230,7 +302,9 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
     if (msg.op === 'video') {
       const page = msg.kind === 'stream' ? framePage : topPage;
       const title = cleanTitle(msg.title || sender.tab?.title) || 'Video';
-      return send(msg.url, title, page, msg.resolve !== false, Number.isInteger(msg.height) ? msg.height : 0, [topPage]);
+      const reply = await send(msg.url, title, page, msg.resolve !== false, Number.isInteger(msg.height) ? msg.height : 0, [topPage]);
+      if (!sender.tab) flyIn(undefined, title);
+      return reply;
     }
     if (msg.op === 'streams') {
       if (!sender.tab) return {ok:true, items:[]};

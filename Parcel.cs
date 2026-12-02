@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.3.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.3.2.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.3.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.3.2.0")]
 
 sealed class Job {
     public string Id {get;set;}
@@ -48,6 +48,7 @@ sealed class Run {
 sealed class Prefs {
     public string Folder {get;set;}
     public int Parallel {get;set;}
+    public long HelperChecked {get;set;}
 }
 
 sealed class HtmlPageException : Exception {}
@@ -104,15 +105,22 @@ sealed partial class Parcel : Form {
         if (args.Length > 0 && args[0].StartsWith("chrome-extension://", StringComparison.Ordinal)) {
             Native(args[0]); return;
         }
+        int wait=Array.IndexOf(args,"--wait-pid");
+        if(wait>=0&&wait+1<args.Length){
+            int pid;
+            if(Int32.TryParse(args[wait+1],out pid))try{using(var old=Process.GetProcessById(pid))old.WaitForExit(20000);}catch(ArgumentException){}
+        }
         bool first;
         using (var one = new Mutex(true, Instance, out first)) {
             if (!first) {
-                if (!args.Contains("--tray")) File.WriteAllText(Path.Combine(Data,"show"), "");
+                if (!args.Contains("--tray")) SignalShow();
                 return;
             }
+            CleanOldFiles();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.ThreadException+=(sender,e)=>{Log("UI",e.Exception.ToString());MessageBox.Show(e.Exception.Message,"Parcel");};
+            // Log UI errors instead of stacking message boxes, which could leave a hidden window stuck behind a modal box.
+            Application.ThreadException+=(sender,e)=>Log("UI",e.Exception.ToString());
             AppDomain.CurrentDomain.UnhandledException+=(sender,e)=>Log("CRASH",Convert.ToString(e.ExceptionObject));
             Log("START","Parcel "+typeof(Parcel).Assembly.GetName().Version.ToString(3));
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
@@ -144,32 +152,57 @@ sealed partial class Parcel : Form {
             string op=Value(d,"op");
             if(op=="download") {
                 if(!HttpUrl(Value(d,"url"))) throw new InvalidDataException("Invalid URL");
-                EnsureRunning();
                 // Cookies never reach the disk in plain text.
                 d["cookies"]=Protect(Value(d,"cookies"));
                 string id=Guid.NewGuid().ToString("N");
                 string temp=Path.Combine(Inbox,id+".tmp");
                 File.WriteAllText(temp,Json.Serialize(d));
                 File.Move(temp,Path.ChangeExtension(temp,".json"));
+                // The queue file waits in the inbox; a closed Parcel starts quietly in the tray and picks it up.
+                StartIfNeeded("--tray");
             } else if(op=="formats") {
-                EnsureRunning();
                 string url=Value(d,"url");
                 if(!HttpUrl(url))throw new InvalidDataException("Invalid video URL.");
                 Reply(output,new {ok=true,heights=VideoHeights(url,Value(d,"page"),Value(d,"cookies"),Value(d,"agent"))});
                 return;
             } else if(op=="show") {
-                EnsureRunning();
-                File.WriteAllText(Path.Combine(Data,"show"), "");
-            } else if(op=="update") { EnsureRunning(); File.WriteAllText(Path.Combine(Data,"update"), ""); }
-            else if(op=="ping") EnsureRunning();
+                if(!StartIfNeeded(""))SignalShow();
+            } else if(op=="update") { StartIfNeeded(""); File.WriteAllText(Path.Combine(Data,"update"), ""); }
+            else if(op=="ping") {
+                bool running=IsRunning();
+                Reply(output,new {ok=running,error=running?null:"Parcel is not running. Click Open Parcel to start it.",version=CurrentVersion().ToString(3)});
+                return;
+            }
             else throw new InvalidDataException("Unknown command");
             Log("CHROME",op);
             Reply(output,new {ok=true});
         } catch(Exception e) { Log("CHROME ERROR",e.Message); try { Reply(output,new {ok=false,error=e.Message}); } catch {} }
     }
-    static void EnsureRunning(){
-        try {using(var open=Mutex.OpenExisting(Instance)){}}
-        catch(WaitHandleCannotBeOpenedException){throw new InvalidOperationException("Start Parcel on Windows first.");}
+    static bool IsRunning(){
+        try {using(var open=Mutex.OpenExisting(Instance)){} return true;}
+        catch(WaitHandleCannotBeOpenedException){return false;}
+    }
+    // Starts Parcel from the browser when it is closed. WMI creates the process outside the browser's
+    // native-host process tree, so it keeps running after Chrome closes the host.
+    static bool StartIfNeeded(string arguments){
+        if(IsRunning())return false;
+        string command="\""+Application.ExecutablePath+"\""+(arguments.Length>0?" "+arguments:"");
+        try {
+            // A PARCEL_DATA test profile must keep its environment, which WMI does not pass on.
+            if(!String.IsNullOrEmpty(Environment.GetEnvironmentVariable("PARCEL_DATA")))throw new InvalidOperationException("test profile");
+            using(var process=new System.Management.ManagementClass("Win32_Process")){
+                var input=process.GetMethodParameters("Create");
+                input["CommandLine"]=command;
+                input["CurrentDirectory"]=Root.TrimEnd('\\');
+                var result=process.InvokeMethod("Create",input,null);
+                if(Convert.ToInt32(result["ReturnValue"])!=0)throw new InvalidOperationException("WMI returned "+result["ReturnValue"]);
+            }
+        } catch(Exception e){
+            Log("CHROME","WMI start failed, starting directly: "+e.Message);
+            Process.Start(new ProcessStartInfo(Application.ExecutablePath,arguments){UseShellExecute=true});
+        }
+        for(int i=0;i<40&&!IsRunning();i++)Thread.Sleep(250);
+        return true;
     }
     static void Reply(Stream output,object result) {
         var bytes=Encoding.UTF8.GetBytes(Json.Serialize(result));
@@ -228,15 +261,44 @@ sealed partial class Parcel : Form {
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit",null,(s,e)=>{exiting=true;Close();}); tray.ContextMenuStrip=menu;
         FormClosing+=(s,e)=>{if(!exiting&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Hide();return;}foreach(var r in active.Values){r.Pause=true;KillTree(r.Proc);}Save();tray.Dispose();};
-        Resize+=(s,e)=>{if(WindowState==FormWindowState.Minimized)Hide();};
-        if(hidden){WindowState=FormWindowState.Minimized;ShowInTaskbar=false;Shown+=(s,e)=>BeginInvoke(new Action(Hide));}
+        startHidden=hidden;
+        ListenForShow();
         LoadJobs(); Draw(); PrepareMachine(); timer.Interval=500; timer.Tick+=(s,e)=>Tick(); timer.Start();
     }
     static Button Button(string text,Action action,Color fill) {
         var b=new Button{Text=text,AutoSize=true,Height=34,FlatStyle=FlatStyle.Flat,BackColor=fill,ForeColor=Teal};
         b.FlatAppearance.BorderSize=0; b.Click+=(s,e)=>action(); return b;
     }
-    void ShowWindow(){ShowInTaskbar=true;WindowState=FormWindowState.Normal;Show();Activate();}
+    bool startHidden;
+    // Starting in the tray creates the window handle without showing it, so later "show" requests never recreate the window.
+    protected override void SetVisibleCore(bool value){
+        if(startHidden&&!IsHandleCreated){CreateHandle();value=false;}
+        base.SetVisibleCore(value);
+    }
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
+    void ShowWindow(){
+        startHidden=false;
+        if(!Visible)Show();
+        if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;
+        TopMost=true;TopMost=false;
+        Activate();SetForegroundWindow(Handle);
+    }
+    static string ShowEventName(){return Instance+".Show";}
+    static void SignalShow(){
+        try {using(var signal=EventWaitHandle.OpenExisting(ShowEventName()))signal.Set();return;}
+        catch(Exception){}
+        try {File.WriteAllText(Path.Combine(Data,"show"),"");}catch(Exception){}
+    }
+    // Other Parcel processes (a second start, the browser extension) raise this event to bring the window up.
+    void ListenForShow(){
+        var signal=new EventWaitHandle(false,EventResetMode.AutoReset,ShowEventName());
+        new Thread(()=>{
+            while(true){
+                signal.WaitOne();
+                try{BeginInvoke(new Action(ShowWindow));}catch(InvalidOperationException){return;}
+            }
+        }){IsBackground=true}.Start();
+    }
     void LoadJobs() {
         try {
             string path=Path.Combine(Data,"jobs.json");
@@ -285,6 +347,10 @@ sealed partial class Parcel : Form {
         return String.Join("  ·  ",parts);
     }
     void Tick(){
+        try {TickCore();} catch(Exception e){Log("TICK",e.ToString());}
+    }
+    void TickCore(){
+        AutoUpdateTick();
         var updateSignal=Path.Combine(Data,"update");
         if(File.Exists(updateSignal)){File.Delete(updateSignal);ShowWindow();CheckUpdate();}
         if(redrawPending&&!fileMenu.Visible&&!moving)Draw();
@@ -680,22 +746,33 @@ sealed partial class Parcel : Form {
         data.SetData("Preferred DropEffect",new MemoryStream(BitConverter.GetBytes(cut?2:1)));
         Clipboard.SetDataObject(data,true);
     }
+    // Delete: no question. Finished files go to the Recycle Bin, unfinished data is removed, and the rows leave the list.
     void DeleteJobs(Job[] group){
         if(group.Length==0)return;
-        if(group.Any(IsActive)){CancelJobs(group);return;}
-        var decision=DialogResult.No;
-        if(group.All(j=>j.Status=="Complete"&&File.Exists(j.Path))) {
-            decision=MessageBox.Show("Move the selected files to the Recycle Bin? Choose No to remove them from the list only.","Delete",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question);
-            if(decision==DialogResult.Cancel)return;
-        } else if(MessageBox.Show("Remove the selected downloads from the list? Files stay on disk.","Delete",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
-        try {
-            foreach(var j in group){
-                if(decision==DialogResult.Yes) Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(j.Path,
-                    Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+        int failed=0;
+        foreach(var j in group){
+            Run r;
+            if(active.TryGetValue(j.Id,out r)){r.Cancel=true;r.Pause=true;KillTree(r.Proc);continue;}
+            try {
+                if(j.Status=="Complete"&&File.Exists(j.Path))
+                    Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(j.Path,Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+                else DeletePartials(j);
                 jobs.Remove(j);
-            }
-        } catch(Exception error){MessageBox.Show(error.Message,"Parcel");}
-        Save();Draw();
+            } catch(Exception e){failed++;Log(j.Id,"Delete failed: "+e.Message);}
+        }
+        checkedJobs.Clear();Save();Draw();
+        ShowToast(failed>0?failed+" file(s) could not be deleted. They may be open in another app."
+            :group.Length==1?"Moved to the Recycle Bin":group.Length+" downloads moved to the Recycle Bin");
+    }
+    // Remove: only takes the rows off the list. Files on disk are kept.
+    void RemoveJobs(Job[] group){
+        if(group.Length==0)return;
+        foreach(var j in group){
+            Run r;
+            if(active.TryGetValue(j.Id,out r)){r.Cancel=true;r.Pause=true;KillTree(r.Proc);}
+            else jobs.Remove(j);
+        }
+        checkedJobs.Clear();Save();Draw();
     }
     void MenuFor(Job job,Control anchor){
         if(fileMenu.Visible)fileMenu.Close();
@@ -710,7 +787,8 @@ sealed partial class Parcel : Form {
         menu.Items.Add("Copy",null,(s,e)=>ClipboardJobs(group,false)).Enabled=files;
         menu.Items.Add("Cut",null,(s,e)=>ClipboardJobs(group,true)).Enabled=files;
         bool busy=group.Any(IsActive);
-        menu.Items.Add(busy?"Cancel download":"Delete",null,(s,e)=>BeginInvoke(new Action(()=>DeleteJobs(group))));
+        menu.Items.Add(busy?"Cancel download":"Remove from list",null,(s,e)=>BeginInvoke(new Action(()=>RemoveJobs(group))));
+        if(!busy)menu.Items.Add("Delete file",null,(s,e)=>BeginInvoke(new Action(()=>DeleteJobs(group))));
         if(busy)menu.Items.Add("Pause",null,(s,e)=>{foreach(var j in group)PauseJob(j);});
         if(group.Any(j=>j.Status=="Paused"||j.Status=="Failed"))menu.Items.Add(job.Status=="Failed"?"Retry":"Resume",null,(s,e)=>{foreach(var j in group)ResumeJob(j);});
         if(group.Any(j=>j.Status=="Queued"))menu.Items.Add("Pause",null,(s,e)=>{foreach(var j in group)PauseJob(j);});
@@ -739,7 +817,6 @@ sealed partial class Parcel : Form {
     }
     void ResumeJob(Job j){if(j.Status=="Paused"||j.Status=="Failed"){j.Status="Queued";j.Error=null;Save();Draw();}}
     void CancelJobs(Job[] group){
-        if(MessageBox.Show("Stop the selected downloads and remove them from the list? Unfinished data is deleted.","Cancel download",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
         foreach(var j in group){
             Run r;
             if(active.TryGetValue(j.Id,out r)){r.Cancel=true;r.Pause=true;KillTree(r.Proc);}
@@ -759,87 +836,6 @@ sealed partial class Parcel : Form {
                     DeleteQuietly(f);
             }
         } catch(Exception){}
-    }
-    const string NoGitHub="no-gh";
-    bool checkingUpdate, applyingUpdate;
-    void CheckUpdate(){
-        if(checkingUpdate||applyingUpdate)return;
-        if(!settingsOpen)Settings();
-        checkingUpdate=true;
-        ShowUpdate("Checking GitHub…",null);
-        new Thread(()=>{
-            string tag=null,error=null;
-            try {
-                var info=new ProcessStartInfo("gh.exe","release view --repo minhhoang140800/Parcel --json tagName --jq .tagName"){
-                    UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
-                info.EnvironmentVariables["GH_PROMPT_DISABLED"]="1";
-                using(var proc=Process.Start(info)){
-                    var output=proc.StandardOutput.ReadToEndAsync();
-                    var errors=proc.StandardError.ReadToEndAsync();
-                    if(!proc.WaitForExit(25000)){proc.Kill();throw new IOException("GitHub check timed out. Try again.");}
-                    if(proc.ExitCode!=0){Log("UPDATE",errors.Result);throw new IOException("Could not check GitHub. Verify gh auth status.");}
-                    tag=output.Result.Trim();
-                }
-            }catch(System.ComponentModel.Win32Exception){error=NoGitHub;}
-            catch(Exception e){error=e.Message;}
-            try {BeginInvoke(new Action(()=>{
-                checkingUpdate=false;
-                Version version;
-                if(error==NoGitHub){UpdateVideoHelper("App updates come from a private GitHub repository. To update the app on this PC, extract the latest Parcel-Setup.zip over this folder.");return;}
-                if(error!=null){ShowUpdate(error,null);return;}
-                if(!Regex.IsMatch(tag??"",@"^v\d+\.\d+\.\d+$")||!Version.TryParse(tag.Substring(1)+".0",out version)){
-                    ShowUpdate("GitHub returned an invalid version.",null);return;
-                }
-                if(version<=typeof(Parcel).Assembly.GetName().Version){ShowUpdate("Parcel is up to date.",null);return;}
-                ShowUpdate("Parcel "+tag+" is available.",tag);
-            }));}catch(InvalidOperationException){}
-        }){IsBackground=true}.Start();
-    }
-    void ApplyUpdate(string tag){
-        if(applyingUpdate)return;
-        if(active.Count>0){ShowUpdate("Pause the current downloads before updating.",tag);return;}
-        var script=Path.Combine(Root,"Update.ps1");
-        if(!File.Exists(script)){ShowUpdate("Update.ps1 is missing.",null);return;}
-        applyingUpdate=true;
-        updateBlocked=1;
-        ShowUpdate("Downloading and verifying "+tag+"…",null);
-        int pid=Process.GetCurrentProcess().Id;
-        new Thread(()=>{
-            string failure=null;
-            bool approved=false;
-            try {
-                string powershell=Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe");
-                var args="-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "+Arg(script)+" -StageFirst -WaitForProcess "+pid+" -ReleaseTag "+Arg(tag);
-                var start=new ProcessStartInfo(powershell,args){
-                    UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true};
-                using(var updater=Process.Start(start)){
-                    var errors=updater.StandardError.ReadToEndAsync();
-                    var marker=updater.StandardOutput.ReadLineAsync();
-                    if(!marker.Wait(240000)){
-                        updater.Kill();throw new IOException("Update preparation timed out.");
-                    }
-                    if(marker.Result!="PARCEL_UPDATE_READY"){
-                        if(!updater.WaitForExit(5000))updater.Kill();
-                        var error=errors.Result.Trim();
-                        if(error.Length>0)Log("UPDATE",error);
-                        throw new IOException("Could not prepare the update. Open the log for details.");
-                    }
-                    Invoke(new Action(()=>{
-                        Save();
-                        updater.StandardInput.WriteLine("APPLY");
-                        updater.StandardInput.Flush();
-                        approved=true;
-                        exiting=true;
-                        Close();
-                    }));
-                }
-            }catch(Exception e){failure=e.Message;Log("UPDATE",e.ToString());}
-            if(approved)return;
-            try{BeginInvoke(new Action(()=>{
-                applyingUpdate=false;updateBlocked=0;
-                ShowUpdate(failure??"Update stopped before installation.",tag);
-            }));}catch(InvalidOperationException){}
-        }){IsBackground=true}.Start();
     }
     // Accepts one URL per line, optionally followed by a tab and a file name (pasted from a spreadsheet).
     int AddText(string raw,bool strict){
