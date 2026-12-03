@@ -232,14 +232,20 @@
       if (place === 'fixed' || place === 'sticky') return false;
     }
     if (!common) return false;
-    let depth = 0;
-    for (let n = up(v); n && n !== common && depth <= 5; n = up(n)) depth++;
-    return depth < 5;
+    const player = [];
+    for (let n = up(v); n && player.length < 4 && n !== document.body && n !== document.documentElement; n = up(n)) player.push(n);
+    if (common !== document.body && common !== document.documentElement && !player.includes(common)) return false;
+    if (common === element) return true;
+    // A dialog or panel that shares a parent with the player still spills outside the player box; controls do not.
+    const e = element.getBoundingClientRect();
+    return [v, ...player].some(n => {
+      const b = n.getBoundingClientRect();
+      return e.left >= b.left - 2 && e.right <= b.right + 2 && e.top >= b.top - 2 && e.bottom <= b.bottom + 2;
+    });
   }
-  // The part of the video people can see: inside the window and scroll boxes, below anything covering its top.
-  function visibleBox(v) {
-    const r = v.getBoundingClientRect();
-    let top = Math.max(r.top, 0), right = Math.min(r.right, innerWidth), bottom = Math.min(r.bottom, innerHeight), left = Math.max(r.left, 0);
+  // The window and every scroll box around the video cut off what can be seen.
+  function clipBox(v) {
+    let top = 0, right = innerWidth, bottom = innerHeight, left = 0;
     for (let n = up(v); n && n !== document.documentElement && n !== document.body; n = up(n)) {
       const s = getComputedStyle(n);
       if (s.overflowX !== 'visible' || s.overflowY !== 'visible') {
@@ -248,10 +254,17 @@
       }
       if (s.position === 'fixed') break;
     }
-    if (right - left < 120) return null;
-    const x = right - 14;
-    for (let y = top + 2; y < bottom - 30; y += 8) if (belongs(v, topAt(x, y))) return {top: y - 2, right, bottom};
-    return null;
+    return {top, right, bottom, left};
+  }
+  // The button is pinned to the video's top-right corner and moves with it. When anything covers or cuts off
+  // the spot it needs (a header, dialog, scroll edge), there is no spot and the button stays hidden.
+  let size = {w: 112, h: 32};
+  function spot(v) {
+    const r = v.getBoundingClientRect(), c = clipBox(v);
+    const top = r.top + 10, right = Math.min(innerWidth - 8, r.right - 10), left = right - size.w, bottom = top + size.h;
+    if (left < Math.max(c.left, r.left) || top < c.top || right > c.right || bottom > Math.min(c.bottom, r.bottom)) return null;
+    const points = [[left + 2, top + 2], [right - 2, top + 2], [left + 2, bottom - 2], [right - 2, bottom - 2], [(left + right) / 2, (top + bottom) / 2]];
+    return points.every(([x, y]) => belongs(v, topAt(x, y))) ? {top, left, right, bottom} : null;
   }
   function videoAt(x, y) {
     const top = topAt(x, y);
@@ -266,12 +279,14 @@
   }
 
   function position() {
-    const box = video?.isConnected && majorPlayer(video) && visibleBox(video);
-    if (!box) { closePanel(); overlay.style.display = 'none'; return; }
+    if (overlay.style.display === 'none') return;
     const parent = document.fullscreenElement || document.documentElement;
     if (overlay.parentNode !== parent && parent !== video) parent.append(overlay);
-    overlay.style.top = Math.max(4, box.top + 10) + 'px';
-    overlay.style.left = Math.max(4, box.right - 10 - overlay.offsetWidth) + 'px';
+    if (button.offsetWidth) size = {w: button.offsetWidth, h: button.offsetHeight};
+    const place = video?.isConnected && majorPlayer(video) && spot(video);
+    if (!place) { closePanel(); overlay.style.display = 'none'; return; }
+    overlay.style.top = place.top + 'px';
+    overlay.style.left = place.left + 'px';
   }
   function hide(delay = 250) {
     clearTimeout(hideTimer);
@@ -296,11 +311,11 @@
       if (hiddenHere || profileOff) return;
       if (!panel.hidden || overlay.matches(':hover') || overlay.matches(':focus-within')) return;
       let found = videoAt(x, y);
-      // Show only when the pointer is in the top-right corner of the visible part of the player, where the button sits.
+      // Show only when the pointer is in the top-right corner of the player, where the button sits.
       if (found) {
         const b = found.getBoundingClientRect();
-        const box = x >= b.right - 165 && x <= b.right + 8 && visibleBox(found);
-        if (!box || !(x >= box.right - 165 && x <= box.right + 8 && y >= box.top - 8 && y <= box.top + 65)) found = null;
+        const place = x >= Math.min(b.right, innerWidth) - 175 && y <= b.top + 75 && spot(found);
+        if (!place || !(x >= place.right - 155 && x <= place.right + 18 && y >= place.top - 18 && y <= place.top + 55)) found = null;
       }
       if (found) {
         video = found;
