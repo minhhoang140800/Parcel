@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Parcel",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "description": "Send file and video downloads to Parcel for Windows.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2hLLkp8r5ttzszlvXBo52xe/AhmRRVTdaJqYeFKytf9dX5A6Wf29gRE643zDES4pqtfNAiHzhUrWRfQxvBJ+aFCZFhHvjZZdwKNWCuycd11eIdTfmuHtaFptNQ+p4OmwRVveJxenIQrSyhdQy5N6DZpGIIpyGSZr9TdyD0BUcDGX2szWy897NXgH/8sXU9K2kk2+rm7PDiQLgOyWA2KWAj9I4zxi5HRT0QN6m3WsXyvDwMgSftelh6ztSv57Gj0E66LdeuemfpmpaeonvFSH84E7blrb/GUC0bWcl8gbEn39Hc6VC1RSqNm6X0YBBvlOMCJbpBr2OgzdSfspXgZLKwIDAQAB",
   "permissions": [

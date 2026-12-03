@@ -182,9 +182,12 @@
       if (!site.page) return {page: {url: location.href}};
       const link = permalink(element);
       if (link) return {page: {url: link}};
-      // No post link in a feed: offer only streams whose length matches this player; others may be an earlier post.
-      const {items} = await seenStreams(element);
-      const streams = items.filter(s => s.match);
+      // No post link in a feed: the player's own address first; otherwise only streams loaded in this same frame
+      // whose length matches. Streams from other frames or of another length may belong to an earlier post.
+      const {items, self} = await seenStreams(element, direct ? media : '');
+      if (self) return self.kind === 'file' ? {file: {url: self.url}} : {streams: [self], page: {url: location.href}};
+      if (direct && !/\.(m3u8|mpd)([?#]|$)/i.test(media)) return {file: {url: media}};
+      const streams = items.filter(s => s.own && s.match);
       return streams.length ? {streams, page: {url: location.href}} : {missing: true};
     }
     const {items, self} = await seenStreams(element, direct ? media : '');

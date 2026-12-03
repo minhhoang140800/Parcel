@@ -252,7 +252,7 @@ async function mediaFor(tab, frame, duration = 0) {
   const fits = e => duration > 0 && e.duration > 0 && Math.abs(e.duration - duration) <= Math.max(2, duration * 0.02);
   const misfit = e => duration > 0 && e.duration > 0 && !fits(e);
   // match = the stream's length agrees with this player, the only proof that ties a stream to one video in a feed.
-  return list.map((e, i) => ({e: {...e, match: fits(e)}, i, score: (fits(e) ? 2 : 0) - (misfit(e) ? 1 : 0)}))
+  return list.map((e, i) => ({e: {...e, match: fits(e), own: frame !== undefined && e.frame === frame}, i, score: (fits(e) ? 2 : 0) - (misfit(e) ? 1 : 0)}))
     .sort((a, b) => b.score - a.score || a.i - b.i).map(x => x.e);
 }
 // The raw entry for an address, including variant playlists hidden under their master.
