@@ -6,10 +6,10 @@
 <style>
 :root{
   color-scheme:light;
-  --surface:#fffcf9;--layer:#fff;--soft:#f4f1ed;--line:#e0d9d1;--control:#8b8075;--ink:#192825;--muted:#535e59;
-  --accent:#084859;--accent-hover:#0e596c;--accent-pressed:#073947;--on-accent:#fff;
-  --selected:#e3efed;--peach:#fbe3d4;--peach-ink:#763b2d;--ok:#186544;--ok-bg:#e4f1e8;--error:#9b3529;--error-bg:#fae8e2;
-  --focus:#126785;--veil:rgb(25 32 30 / 27%);
+  --surface:#fffaf6;--layer:#fffdfb;--soft:#f6efe9;--line:#eadfd6;--control:#a89a8f;--ink:#26201c;--muted:#6b5f57;
+  --accent:#f39278;--accent-hover:#ef8164;--accent-pressed:#e47257;--on-accent:#2b1a13;--check:#c8644a;
+  --selected:#fdeee5;--peach:#fbe3d4;--peach-deep:#f6d2bd;--peach-ink:#763b2d;--ok:#186544;--ok-bg:#e4f1e8;--error:#9b3529;--error-bg:#fae8e2;
+  --focus:#b85a40;--veil:rgb(38 32 28 / 27%);
   font:14px/1.4 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
 }
 *{box-sizing:border-box}
@@ -28,7 +28,10 @@ button:disabled{opacity:.5;cursor:default}
 .primary:active:not(:disabled){background:var(--accent-pressed)}
 .ghost{border-color:transparent;background:transparent}
 .icon{display:block;width:16px;height:16px;flex:none}
-.app{height:100%;display:flex;flex-direction:column;gap:14px;padding:20px 24px 14px}
+.app{height:100%;display:flex;flex-direction:column;gap:14px;padding:0 24px 14px}
+.heading{margin:0 -24px;padding:16px 24px;background:var(--peach)}
+.heading .search,.heading .actions>button:not(.primary){border-color:transparent;background:rgb(255 255 255 / 55%)}
+.heading .actions>button:not(.primary):hover{background:rgb(255 255 255 / 85%)}
 .heading,.toolbar,.footer,.dialog-head,.dialog-actions,.setting,.banner{display:flex;align-items:center;justify-content:space-between;gap:12px}
 h1,h2,h3,p{margin:0}
 h1{font-family:"Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;font-size:28px;line-height:34px;font-weight:650;letter-spacing:-.5px}
@@ -40,7 +43,7 @@ h1{font-family:"Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;font-
 .actions{display:flex;gap:8px;flex:none}
 .toolbar .tabs{flex:1}
 .banner{padding:9px 9px 9px 14px;border:1px solid var(--line);border-radius:9px;background:var(--soft);font-size:13px}
-.banner.update{background:var(--selected);border-color:#bcd7d3}
+.banner.update{background:var(--selected);border-color:var(--peach-deep)}
 .tabs{display:flex;gap:3px;min-width:0;flex-wrap:wrap;padding:3px;border:1px solid var(--line);border-radius:9px;background:var(--soft)}
 .tabs button{border-color:transparent;background:transparent;min-height:30px;padding:0 10px;font-weight:600}
 .tabs button:hover{background:var(--layer)}
@@ -57,16 +60,25 @@ th{position:sticky;top:0;z-index:1;padding:9px 8px;background:var(--soft);border
 th:nth-child(1){width:44px}th:nth-child(3){width:24%}th:nth-child(4){width:15%}th:nth-child(5){width:52px}
 td{height:56px;padding:5px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
 th:first-child,td:first-child{text-align:center}
-tr:hover td{background:#faf8f5}
+tr:hover td{background:#fdf6f1}
+tr.active td{background:#fdf0e8}
+tr.group td{height:auto;padding:16px 8px 6px 14px;text-align:left;border-bottom:0;background:transparent!important}
+tr.group:first-child td{padding-top:10px}
+.gname{font-weight:700;font-size:13px}
+.gcount{margin-left:7px;font-size:12px;font-weight:600;color:var(--check);font-variant-numeric:tabular-nums}
+.grip{display:none;position:absolute;left:-19px;top:50%;transform:translateY(-50%);width:14px;height:34px;place-items:center;color:var(--control);cursor:grab;touch-action:none}
+tr.q .grip{display:grid}
+tr.q .grip:hover{color:var(--ink)}
+tr.dragging td{background:var(--selected)!important;opacity:.92}
+body.drag-on,body.drag-on *{cursor:grabbing!important}
 tr.sel td{background:var(--selected)}
 .check{display:inline-grid;place-items:center;width:32px;height:32px;cursor:pointer}
-input[type=checkbox]{margin:0;width:15px;height:15px;accent-color:var(--accent);cursor:pointer}
-.file{display:flex;align-items:center;gap:10px;min-width:0}
-.row-action{width:34px;height:34px;min-height:34px;padding:0;display:grid;place-items:center;flex:none;border-color:transparent;background:var(--selected);color:var(--accent)}
-.row-action.video{background:var(--peach);color:var(--peach-ink)}
+input[type=checkbox]{margin:0;width:15px;height:15px;accent-color:var(--check);cursor:pointer}
+.file{position:relative;display:flex;align-items:center;gap:10px;min-width:0}
+.row-action{width:34px;height:34px;min-height:34px;padding:0;display:grid;place-items:center;flex:none;border-color:transparent;background:var(--peach);color:var(--peach-ink)}
 .row-action>span{grid-area:1/1;display:grid;place-items:center}
 .row-action .act{visibility:hidden}
-.row-action:hover,.row-action:focus-visible{background:var(--accent)!important;color:var(--on-accent)!important}
+.row-action:hover,.row-action:focus-visible{background:var(--peach-deep)!important;color:var(--peach-ink)!important}
 .row-action:is(:hover,:focus-visible) .kind{visibility:hidden}
 .row-action:is(:hover,:focus-visible) .act{visibility:visible}
 .copy{min-width:0;flex:1}
@@ -78,14 +90,14 @@ input[type=checkbox]{margin:0;width:15px;height:15px;accent-color:var(--accent);
 .plabel .dot{width:5px;height:5px}
 .state{display:inline-flex;align-items:center;gap:5px;padding:2px 7px;border-radius:5px;font-size:12px;font-weight:600;background:var(--soft);color:var(--muted)}
 .state .icon{width:13px;height:13px}
-.state.downloading{background:var(--selected);color:var(--accent)}
+.state.downloading{background:var(--peach);color:var(--peach-ink)}
 .state.done{background:var(--ok-bg);color:var(--ok)}
 .state.failed{background:var(--error-bg);color:var(--error)}
 .state.paused{background:var(--peach);color:var(--peach-ink)}
 .bar{display:flex;align-items:center;gap:8px;margin-top:5px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
-.track{width:min(120px,70%);height:5px;border-radius:5px;background:var(--line);overflow:hidden}
-.fill{height:100%;background:var(--accent);transition:width .4s}
-.paused .fill,.fill.paused{background:#c98f74}
+.track{width:min(120px,70%);height:5px;border-radius:5px;background:var(--peach-deep);overflow:hidden}
+.fill{height:100%;background:#e8775d;transition:width .4s}
+.paused .fill,.fill.paused{background:#c9a493}
 .stats{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 .stats strong{color:var(--ink);display:block}
 .more{width:32px;min-height:32px;padding:0}
@@ -161,9 +173,9 @@ legend{padding:0 8px 0 0;font-size:12px;font-weight:700;color:var(--muted)}
   </div>
   <div class="selbar" id="selbar" hidden>
     <span class="grow" id="selcount"></span>
-    <button data-bulk="copy">Copy</button><button data-bulk="cut">Cut</button><button data-bulk="remove" title="Remove from the list. Files stay on disk.">Remove</button><button data-bulk="delete" title="Move files to the Recycle Bin">Delete</button><button class="ghost" id="clear-sel">Clear</button>
+    <button id="queue-add">Add to queue</button><button data-bulk="copy">Copy</button><button data-bulk="cut">Cut</button><button data-bulk="remove" title="Remove from the list. Files stay on disk.">Remove</button><button data-bulk="delete" title="Move files to the Recycle Bin">Delete</button><button class="ghost" id="clear-sel">Clear</button>
   </div>
-  <div class="footer"><span id="footer-count"></span><span>Drop or paste links to add them · Ctrl+N</span></div>
+  <div class="footer"><span id="footer-count"></span></div>
 </div>
 <div class="notice" id="notice" role="status" hidden><span id="notice-text"></span><button id="notice-action" hidden>Show</button></div>
 <div class="popup" id="menu" hidden></div>
@@ -172,7 +184,7 @@ legend{padding:0 8px 0 0;font-size:12px;font-weight:700;color:var(--muted)}
   <form id="add-form" method="dialog">
     <div class="dialog-head"><h2>Add links</h2><button type="button" class="square ghost" data-close aria-label="Close">×</button></div>
     <div class="dialog-body"><textarea id="urls" placeholder="https://example.com/file.zip&#10;One link per line. Video pages work too." spellcheck="false"></textarea></div>
-    <div class="dialog-actions"><button type="button" data-close>Cancel</button><button type="submit" class="primary">Add to queue</button></div>
+    <div class="dialog-actions"><button type="button" data-close>Cancel</button><button type="submit" class="primary">Add</button></div>
   </form>
 </dialog>
 
@@ -180,8 +192,8 @@ legend{padding:0 8px 0 0;font-size:12px;font-weight:700;color:var(--muted)}
   <div class="dialog-head"><h2>Settings</h2><button class="square ghost" data-close aria-label="Close settings">×</button></div>
   <div class="settings">
     <fieldset><legend>Downloads</legend>
-      <div class="setting"><span>Minimum file size<span class="hint" style="display:block">Smaller files are downloaded by the browser.</span></span><select id="minsize"><option value="0">Any size</option><option value="1">1 MB</option><option value="5">5 MB</option><option value="10">10 MB</option><option value="20">20 MB</option><option value="50">50 MB</option><option value="100">100 MB</option></select></div>
-      <div class="setting"><span>Downloads at the same time<span class="hint" style="display:block">Up to 5.</span></span><select id="parallel"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></div>
+      <div class="setting"><span>Minimum file size</span><select id="minsize"><option value="0">Any size</option><option value="1">1 MB</option><option value="5">5 MB</option><option value="10">10 MB</option><option value="20">20 MB</option><option value="50">50 MB</option><option value="100">100 MB</option></select></div>
+      <div class="setting"><span>Downloads at the same time</span><select id="parallel"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></div>
     </fieldset>
     <fieldset><legend>Chrome profiles</legend>
       <div id="cards" style="display:grid;gap:10px"></div>
@@ -193,7 +205,7 @@ legend{padding:0 8px 0 0;font-size:12px;font-weight:700;color:var(--muted)}
     </fieldset>
     <fieldset><legend>App</legend>
       <div class="setting"><span>Parcel <span id="version"></span><span class="hint" style="display:block" id="update-msg"></span></span><span class="actions"><button id="update-now" class="primary" hidden>Update now</button><button id="check-update">Check for updates</button></span></div>
-      <div class="setting"><span class="hint">Problems with a download? The log shows what happened.</span><button id="open-log">Open log</button></div>
+      <div class="setting"><span></span><button id="open-log">Open log</button></div>
     </fieldset>
   </div>
 </dialog>
@@ -217,6 +229,7 @@ const ICON = {
   more: svg('<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>', 1.6),
   folder: svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
   eyeOff: svg('<path d="M3 3l18 18"/><path d="M10.6 6.1A9.6 9.6 0 0 1 12 6c6 0 9.5 6 9.5 6a17 17 0 0 1-3 3.7M6.3 7.6A17 17 0 0 0 2.5 12S6 18 12 18a9 9 0 0 0 4.3-1.1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>', 1.8),
+  grip: svg('<circle cx="9" cy="6" r="1.1"/><circle cx="15" cy="6" r="1.1"/><circle cx="9" cy="12" r="1.1"/><circle cx="15" cy="12" r="1.1"/><circle cx="9" cy="18" r="1.1"/><circle cx="15" cy="18" r="1.1"/>', 1.4),
   pen: svg('<path d="m14.5 5.5 4 4L9 19H5v-4z"/><path d="m12.5 7.5 4 4"/><path d="M4 22h16"/>', 1.6)
 };
 const STATE = {downloading:['Downloading',ICON.down], queued:['Queued',ICON.clock], paused:['Paused',ICON.pausedState], failed:['Failed',ICON.alert], done:['Done',ICON.check]};
@@ -234,9 +247,13 @@ function color(dir){
   const i = state.tabs.findIndex(t => t.dir === dir);
   return COLORS[(i < 0 ? 0 : i) % COLORS.length];
 }
+// Display groups: what is downloading now, the user's queue in its order, then everything else newest first.
+const groupOf = j => j.status === 'downloading' ? 'active' : j.queue > 0 ? 'queue' : 'recent';
 function visibleJobs(){
   const q = query.toLowerCase();
-  return state.jobs.filter(j => (tab === 'all' ? !j.hideInAll : j.profile === tab) && (!q || j.name.toLowerCase().includes(q)));
+  const list = state.jobs.filter(j => (tab === 'all' ? !j.hideInAll : j.profile === tab) && (!q || j.name.toLowerCase().includes(q)));
+  const queue = list.filter(j => groupOf(j) === 'queue').sort((a, b) => a.queue - b.queue);
+  return [...list.filter(j => groupOf(j) === 'active'), ...queue, ...list.filter(j => groupOf(j) === 'recent')];
 }
 function renderTabs(){
   const list = [{dir:'all', name:'All'}, ...state.tabs];
@@ -253,7 +270,7 @@ function renderTabs(){
 }
 function summary(){
   const c = s => state.jobs.filter(j => j.status === s).length;
-  const parts = [['downloading',c('downloading')],['queued',c('queued')],['paused',c('paused')],['failed',c('failed')]].filter(p => p[1]).map(p => p[1] + ' ' + p[0]);
+  const parts = [['downloading',c('downloading')],['queued',c('queued')]].filter(p => p[1]).map(p => p[1] + ' ' + p[0]);
   $('summary').textContent = parts.join(' · ');
 }
 function rowFor(job){
@@ -261,12 +278,14 @@ function rowFor(job){
   if (!tr){
     tr = document.createElement('tr');
     tr.innerHTML = `<td><label class="check"><input type="checkbox"></label></td>
-      <td><div class="file"><button class="row-action"><span class="kind"></span><span class="act"></span></button><div class="copy"><span class="name"></span><div class="meta"><span class="detail"></span><span class="plabel"><span class="dot"></span><span class="pn"></span></span></div></div></div></td>
+      <td><div class="file"><span class="grip" title="Drag to reorder">${ICON.grip}</span><button class="row-action"><span class="kind"></span><span class="act"></span></button><div class="copy"><span class="name"></span><div class="meta"><span class="detail"></span><span class="plabel"><span class="dot"></span><span class="pn"></span></span></div></div></div></td>
       <td><span class="state"></span><div class="bar"><div class="track"><div class="fill"></div></div><span class="pct"></span></div></td>
       <td class="stats"><strong class="speed"></strong><span class="eta"></span></td>
       <td><button class="more ghost" title="More">${ICON.more}</button></td>`;
     tr.querySelector('input').onclick = e => { e.stopPropagation(); toggle(job.id, e.shiftKey, true); };
     tr.querySelector('.row-action').onclick = e => { e.stopPropagation(); send('primary', {id:job.id}); };
+    tr.dataset.id = job.id;
+    tr.querySelector('.grip').onpointerdown = e => startDrag(e, tr);
     tr.querySelector('.more').onclick = e => { e.stopPropagation(); openMenu(job.id, e.currentTarget); };
     tr.onclick = e => { if (e.target.closest('button,label')) return; toggle(job.id, e.shiftKey, e.ctrlKey); };
     tr.ondblclick = e => { if (!e.target.closest('button,label')) send('open', {id:job.id}); };
@@ -275,13 +294,14 @@ function rowFor(job){
   }
   const [label, icon] = STATE[job.status];
   const [actLabel, actIcon] = ACTION[job.status];
-  const key = [job.name, job.status, job.detail, job.pct, job.speed, job.eta, job.profileName, tab, selected.has(job.id), job.video].join('|');
+  const key = [job.name, job.status, job.detail, job.pct, job.speed, job.eta, job.profileName, tab, selected.has(job.id), job.video, groupOf(job)].join('|');
   if (tr.dataset.key === key) return tr;
   tr.dataset.key = key;
-  tr.className = selected.has(job.id) ? 'sel' : '';
+  const g = groupOf(job);
+  tr.className = [selected.has(job.id) ? 'sel' : '', g === 'queue' ? 'q' : '', g === 'active' ? 'active' : '', drag && drag.tr === tr ? 'dragging' : ''].filter(Boolean).join(' ');
   tr.querySelector('input').checked = selected.has(job.id);
   const act = tr.querySelector('.row-action');
-  act.className = 'row-action' + (job.video ? ' video' : '');
+  act.className = 'row-action';
   act.title = actLabel; act.setAttribute('aria-label', actLabel + ' ' + job.name);
   act.querySelector('.kind').innerHTML = job.video ? ICON.video : ICON.file;
   act.querySelector('.act').innerHTML = actIcon;
@@ -310,22 +330,73 @@ function render(){
   for (const id of [...rows.keys()]) if (!ids.has(id)) { rows.get(id).remove(); rows.delete(id); }
   for (const id of [...selected]) if (!ids.has(id)) selected.delete(id);
   const body = $('rows');
-  const wanted = list.map(rowFor);
+  const wanted = [];
+  const groups = [['active','Downloading'],['queue','Queue'],['recent','Recent']].map(([key, title]) => [key, title, list.filter(j => groupOf(j) === key)]).filter(g => g[2].length);
+  for (const [key, title, items] of groups){
+    // Headings only when there is more than one group, so a plain history list stays plain.
+    if (groups.length > 1) wanted.push(groupRow(key, title, key === 'recent' ? '' : items.length));
+    wanted.push(...items.map(rowFor));
+  }
   if (!wanted.length){
     const many = state.jobs.length > 0;
     body.innerHTML = `<tr class="empty"><td colspan="5"><b>${many ? 'Nothing here' : 'No downloads yet'}</b>${many ? 'Try another profile tab or search.' : 'Use the Download button on a video in Chrome, or paste a link with Ctrl+V.'}</td></tr>`;
   } else {
     if (body.querySelector('.empty')) body.replaceChildren();
-    wanted.forEach((tr, i) => { if (body.children[i] !== tr) body.insertBefore(tr, body.children[i] || null); });
-    while (body.children.length > wanted.length) body.lastChild.remove();
+    // While a row is being dragged the user owns the order; rows only refresh their content.
+    if (!drag){
+      wanted.forEach((tr, i) => { if (body.children[i] !== tr) body.insertBefore(tr, body.children[i] || null); });
+      while (body.children.length > wanted.length) body.lastChild.remove();
+    }
   }
   const vis = list.filter(j => selected.has(j.id)).length;
   $('select-all').checked = list.length > 0 && vis === list.length;
   $('select-all').indeterminate = vis > 0 && vis < list.length;
   $('selbar').hidden = selected.size === 0;
   $('selcount').textContent = selected.size + ' selected';
+  $('queue-add').hidden = !state.jobs.some(j => selected.has(j.id) && j.status !== 'done' && !(j.queue > 0));
   $('footer-count').textContent = list.length + (list.length === 1 ? ' item' : ' items');
   renderBanner(); renderSettings();
+}
+const groupRows = {};
+function groupRow(key, title, count){
+  let tr = groupRows[key];
+  if (!tr){ tr = groupRows[key] = document.createElement('tr'); tr.className = 'group'; tr.innerHTML = `<td colspan="5"><span class="gname">${title}</span><span class="gcount"></span></td>`; }
+  tr.querySelector('.gcount').textContent = count || '';
+  return tr;
+}
+// Drag the dotted handle of a queued file to change the queue order.
+let drag = null;
+function startDrag(e, tr){
+  if (e.button !== 0) return;
+  e.preventDefault(); e.stopPropagation();
+  const grip = e.currentTarget;
+  grip.setPointerCapture(e.pointerId);
+  drag = {tr, start: [...$('rows').querySelectorAll('tr.q')].map(r => r.dataset.id).join()};
+  tr.classList.add('dragging'); document.body.classList.add('drag-on');
+  const wrap = $('table-wrap');
+  grip.onpointermove = ev => {
+    const box = wrap.getBoundingClientRect();
+    if (ev.clientY < box.top + 50) wrap.scrollTop -= 12; else if (ev.clientY > box.bottom - 30) wrap.scrollTop += 12;
+    const others = [...$('rows').querySelectorAll('tr.q')].filter(r => r !== tr);
+    if (!others.length) return;
+    const next = others.find(r => { const b = r.getBoundingClientRect(); return ev.clientY < b.top + b.height / 2; });
+    if (next){ if (tr.nextElementSibling !== next) next.before(tr); }
+    else if (others[others.length - 1].nextElementSibling !== tr) others[others.length - 1].after(tr);
+  };
+  grip.onpointerup = grip.onpointercancel = () => {
+    grip.onpointermove = grip.onpointerup = grip.onpointercancel = null;
+    tr.classList.remove('dragging'); document.body.classList.remove('drag-on');
+    const ids = [...$('rows').querySelectorAll('tr.q')].map(r => r.dataset.id);
+    const moved = ids.join() !== drag.start;
+    drag = null;
+    if (moved){
+      // Same rule as Parcel: the dragged files trade the places they held, so the list does not jump back before the next update.
+      const slots = ids.map(id => state.jobs.find(j => j.id === id)).filter(Boolean).map(j => j.queue).sort((a, b) => a - b);
+      ids.forEach((id, i) => { const j = state.jobs.find(x => x.id === id); if (j && i < slots.length) j.queue = slots[i]; });
+      send('queueOrder', {ids});
+    }
+    render();
+  };
 }
 function toggle(id, range, additive){
   const list = visibleJobs().map(j => j.id);
@@ -420,6 +491,8 @@ function openMenu(id, anchor, x, y){
     add('Pause', () => send('pause', {ids:group}));
     add('Resume', () => send('resume', {ids:group}));
   }
+  if (group.some(g => { const j = state.jobs.find(x => x.id === g); return j && j.queue > 0; })) add('Remove from queue', () => send('queueRemove', {ids:group}));
+  else if (group.some(g => { const j = state.jobs.find(x => x.id === g); return j && j.status !== 'done'; })) add('Add to queue', () => send('queueAdd', {ids:group}));
   items.push(null);
   add('Remove from list', () => send('remove', {ids:group}));
   add(job.status === 'downloading' && group.length === 1 ? 'Cancel and delete' : 'Delete', () => send('delete', {ids:group}), 'danger');
@@ -457,6 +530,7 @@ $('open-settings').onclick = openSettings;
 $('open-add').onclick = () => openAdd();
 $('search').oninput = e => { query = e.target.value; render(); };
 $('select-all').onclick = e => { const list = visibleJobs(); if (e.target.checked) list.forEach(j => selected.add(j.id)); else list.forEach(j => selected.delete(j.id)); render(); };
+$('queue-add').onclick = () => { send('queueAdd', {ids:[...selected]}); selected.clear(); render(); };
 $('clear-sel').onclick = () => { selected.clear(); render(); };
 document.querySelectorAll('[data-bulk]').forEach(b => b.onclick = () => { send(b.dataset.bulk, {ids:[...selected]}); if (b.dataset.bulk !== 'copy' && b.dataset.bulk !== 'cut') selected.clear(); render(); });
 document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => b.closest('dialog').close());

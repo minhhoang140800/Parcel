@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.7.2.0")]
+[assembly: System.Reflection.AssemblyVersion("1.7.3.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.7.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.7.3.0")]
 
 sealed class Job {
     public string Id {get;set;}
@@ -45,6 +45,8 @@ sealed class Job {
     public bool AutoName {get;set;}
     // Chrome profile folder name ("Default", "Profile 1"), "parcel" for links added in the app, empty when unknown.
     public string Profile {get;set;}
+    // Place in the user's queue (1 = next); 0 = not queued. The queue downloads one file at a time, in this order.
+    public int QueuePos {get;set;}
 }
 
 sealed class Run {
@@ -443,9 +445,14 @@ sealed partial class Parcel : Form {
         ProfilesTick();
         if(helperBusy)UpdateGuide();
         DropTick();
-        while(updateBlocked==0&&active.Count<Parallel()) {
-            // Downloads taken from Chrome go first: Chrome holds its paused copy until Parcel receives the file.
-            var job=jobs.FirstOrDefault(j=>j.Status=="Queued"&&j.Captured)??jobs.FirstOrDefault(j=>j.Status=="Queued");
+        while(updateBlocked==0) {
+            // Queued files share the "at the same time" slots. The user's queue runs beside them, one file at a time.
+            int lane=active.Values.Count(r=>r.Job.QueuePos>0);
+            Job job=null;
+            if(active.Count-lane<Parallel())
+                // Downloads taken from Chrome go first: Chrome holds its paused copy until Parcel receives the file.
+                job=jobs.FirstOrDefault(j=>j.Status=="Queued"&&j.QueuePos==0&&j.Captured)??jobs.FirstOrDefault(j=>j.Status=="Queued"&&j.QueuePos==0);
+            if(job==null&&lane==0)job=jobs.Where(j=>j.Status=="Queued"&&j.QueuePos>0).OrderBy(j=>j.QueuePos).FirstOrDefault();
             if(job==null)break;
             Begin(job);
         }
@@ -544,7 +551,7 @@ sealed partial class Parcel : Form {
             try {BeginInvoke(new Action(()=> {
                 j.Bytes=Interlocked.Read(ref r.Bytes);j.Total=Interlocked.Read(ref r.Total);
                 j.Status=finished?"Complete":r.Pause?"Paused":"Failed";j.Error=error;active.Remove(j.Id);
-                if(finished)j.Cookies=null;
+                if(finished){j.Cookies=null;if(j.QueuePos>0){j.QueuePos=0;Renumber();}}
                 r.Clock.Stop();j.ElapsedSeconds=r.Clock.Elapsed.TotalSeconds;
                 if(r.Cancel&&!finished){jobs.Remove(j);if(r.ExactCleanup)DeleteQuietly(j.Path+".part");else DeletePartials(j);Log(j.Id,"Canceled");Save();Draw();return;}
                 Log(j.Id,j.Status+" · "+j.Bytes+" bytes");
@@ -837,8 +844,13 @@ sealed partial class Parcel : Form {
     }
     void OpenLocation(string path){
         if(File.Exists(path)) Process.Start("explorer.exe","/select,"+Arg(path));
+        else ShowToast("File not found. It was moved or deleted.");
     }
-    void OpenJob(Job job){if(job.Status=="Complete"&&File.Exists(job.Path))Process.Start(new ProcessStartInfo(job.Path){UseShellExecute=true});}
+    void OpenJob(Job job){
+        if(job.Status!="Complete")return;
+        if(File.Exists(job.Path))Process.Start(new ProcessStartInfo(job.Path){UseShellExecute=true});
+        else ShowToast("File not found. It was moved or deleted.");
+    }
     void ClipboardJobs(Job[] group,bool cut){
         if(group.Length==0||group.Any(j=>j.Status!="Complete"||!File.Exists(j.Path)))return;
         var files=new System.Collections.Specialized.StringCollection();files.AddRange(group.Select(j=>j.Path).ToArray());
@@ -897,6 +909,8 @@ sealed partial class Parcel : Form {
         if(active.TryGetValue(j.Id,out r)){r.Pause=true;KillTree(r.Proc);}
         else if(j.Status=="Queued"){j.Status="Paused";Save();Draw();}
     }
+    // Queue positions stay 1..n so new files go to the end and the order survives restarts.
+    void Renumber(){int i=1;foreach(var j in jobs.Where(x=>x.QueuePos>0).OrderBy(x=>x.QueuePos).ToList())j.QueuePos=i++;}
     void ResumeJob(Job j){if(j.Status=="Paused"||j.Status=="Failed"){j.Status="Queued";j.Error=null;Save();Draw();}}
     // What follows "<stem>." in yt-dlp's temporary files: "mp4.part", "mp4.ytdl", "mp4.part-Frag3", "f137.mp4(.part)".
     // A different job's file such as "video.backup.mp4.part" (stem "video") does not match.

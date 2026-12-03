@@ -136,7 +136,7 @@ sealed partial class Parcel {
             detail,pct=j.Total>0?Math.Min(100,j.Bytes*100.0/j.Total):-1,
             speed=rate>0?SizeOf(rate)+"/s":"",eta=eta>=0?Duration(eta)+" left":"",
             profile=String.IsNullOrEmpty(j.Profile)?"":j.Profile,profileName=ProfileName(j.Profile),
-            error=j.Error,hasPage=HttpUrl(j.Page),canOpen=j.Status=="Complete"&&File.Exists(j.Path),hideInAll=HiddenInAll(j.Profile)
+            error=j.Error,hasPage=HttpUrl(j.Page),canOpen=j.Status=="Complete"&&File.Exists(j.Path),hideInAll=HiddenInAll(j.Profile),queue=j.QueuePos
         };
     }
     void PushState(){
@@ -179,7 +179,7 @@ sealed partial class Parcel {
             case "primary":
                 if(job==null)break;
                 if(IsActive(job))PauseJob(job);
-                else if(job.Status=="Queued"){jobs.Remove(job);jobs.Insert(0,job);Save();Draw();}
+                else if(job.Status=="Queued"){jobs.Remove(job);jobs.Insert(0,job);if(job.QueuePos>0){job.QueuePos=0;foreach(var q in jobs.Where(x=>x.QueuePos>0))q.QueuePos++;job.QueuePos=1;Renumber();}Save();Draw();}
                 else if(job.Status=="Paused"||job.Status=="Failed")ResumeJob(job);
                 else OpenLocation(job.Path);
                 break;
@@ -187,6 +187,22 @@ sealed partial class Parcel {
             case "show":if(job!=null)OpenLocation(job.Path);break;
             case "pause":foreach(var j in group)PauseJob(j);break;
             case "resume":foreach(var j in group)ResumeJob(j);break;
+            case "queueAdd":{
+                int last=jobs.Count==0?0:jobs.Max(x=>x.QueuePos);
+                foreach(var j in group)if(j.Status!="Complete"&&j.QueuePos==0)j.QueuePos=++last;
+                Renumber();Save();Draw();break;
+            }
+            case "queueRemove":foreach(var j in group)j.QueuePos=0;Renumber();Save();Draw();break;
+            case "queueOrder":{
+                // The ids arrive in their new order; they take over the places they held before, so hidden files keep theirs.
+                var slots=group.Where(j=>j.QueuePos>0).Select(j=>j.QueuePos).OrderBy(x=>x).ToList();
+                var order=new List<string>();
+                object list;
+                if(m.TryGetValue("ids",out list)&&list is System.Collections.IEnumerable)foreach(var o in (System.Collections.IEnumerable)list)order.Add(Convert.ToString(o));
+                int k=0;
+                foreach(var id in order){var j=group.FirstOrDefault(x=>x.Id==id&&x.QueuePos>0);if(j!=null&&k<slots.Count)j.QueuePos=slots[k++];}
+                Renumber();Save();Draw();break;
+            }
             case "remove":RemoveJobs(group);break;
             case "delete":DeleteJobs(group);break;
             case "copy":ClipboardJobs(group,false);ShowToast(group.Length==1?"Copied. Paste it in File Explorer.":group.Length+" files copied. Paste them in File Explorer.");break;
