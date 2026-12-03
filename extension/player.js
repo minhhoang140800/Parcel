@@ -187,6 +187,8 @@
       const {items, self} = await seenStreams(element, direct ? media : '');
       if (self) return self.kind === 'file' ? {file: {url: self.url}} : {streams: [self], page: {url: location.href}};
       if (direct && !/\.(m3u8|mpd)([?#]|$)/i.test(media)) return {file: {url: media}};
+      // The player's own playlist address, even before Parcel saw it load.
+      if (direct) return {streams: [{url: media, kind: /\.mpd/i.test(media) ? 'dash' : 'hls'}], page: {url: location.href}};
       const streams = items.filter(s => s.own && s.match);
       return streams.length ? {streams, page: {url: location.href}} : {missing: true};
     }
@@ -327,7 +329,13 @@
     }, delay);
   }
   // While the button is up, drop it as soon as its video disappears, hides or scrolls away (single-page sites swap videos).
+  let opened = null; // the video, its address and the page when the quality menu opened
   setInterval(() => {
+    // The page switched to another video (or another page) while the menu was open: close it, so a choice
+    // never downloads the previous video.
+    if (!panel.hidden && opened && (!opened.video.isConnected || opened.video.currentSrc !== opened.src || location.href !== opened.page)) {
+      closePanel(); overlay.style.display = 'none'; return;
+    }
     if (overlay.style.display === 'none' || !panel.hidden) return;
     if (!majorPlayer(video)) { overlay.style.display = 'none'; return; }
     position();
@@ -372,6 +380,7 @@
     button.setAttribute('aria-expanded', 'true');
     const ticket = ++generation;
     const target = video;
+    opened = {video: target, src: target.currentSrc, page: location.href};
     async function download(request) {
       note('Adding to queue…');
       try {

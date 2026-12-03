@@ -291,7 +291,8 @@ async function entryFor(tab, url, frame) {
   if (tab === undefined || !url) return null;
   const entries = (await chrome.storage.session.get(mediaKey(tab)))[mediaKey(tab)] || [];
   const matches = entries.filter(e => e.url === url);
-  return matches.find(e => e.frame === frame) || matches[0] || null;
+  // Only the asking frame's own record: another frame's entry may carry a Referer/Origin a CDN rejects here.
+  return frame === undefined ? matches[0] || null : matches.find(e => e.frame === frame) || null;
 }
 // The browser context recorded for an address, from the frame that asked when it has one.
 async function contextFor(tab, url, frame) {
@@ -299,7 +300,8 @@ async function contextFor(tab, url, frame) {
   const entries = (await chrome.storage.session.get(mediaKey(tab)))[mediaKey(tab)] || [];
   const like = e => e.url === url || (() => { try { return sameFile(e, {url, kind: e.kind}); } catch { return false; } })();
   const hits = entries.filter(like);
-  const hit = hits.find(e => e.frame === frame) || hits[0];
+  // Another frame's Referer/Origin is not used; without an own record the page context applies.
+  const hit = frame === undefined ? hits[0] : hits.find(e => e.frame === frame);
   return hit ? {referer: hit.referer, origin: hit.origin, duration: hit.duration || 0} : {};
 }
 
@@ -321,16 +323,44 @@ chrome.downloads.onCreated.addListener(async item => {
   // Parcel is off for this profile, the window is incognito or the address is not http(s).
   const name = item.filename?.split(/[\\/]/).pop() || seen.name || '';
   try { await chrome.downloads.pause(item.id); } catch { return; }
+  // Remember the paused download: a reload or a stopped worker must never leave it paused (see resumeOrphans).
+  handing++;
+  await markHanding(item.id, true);
+  try { await handOver(item, url, name); }
+  finally { handing--; await markHanding(item.id, false); }
+});
+async function handOver(item, url, name) {
   let reply;
   try { reply = await send(url, name, item.referrer || '', false, 0, [], {}, true); }
   catch { await chrome.downloads.resume(item.id).catch(() => {}); return; }
   // Chrome's paused copy is dropped only once Parcel is really receiving the file. If the address worked only
   // once, or Parcel gets a page or an error, Chrome resumes its own download instead.
-  if (!await parcelReceives(reply?.id)) { await chrome.downloads.resume(item.id).catch(() => {}); return; }
+  if (!await parcelReceives(reply?.id)) {
+    // Withdraw Parcel's copy first so the same file is not downloaded twice, then let Chrome carry on.
+    if (reply?.id) await chrome.runtime.sendNativeMessage(host, {op: 'drop', id: reply.id, instance: await instanceId()}).catch(() => {});
+    await chrome.downloads.resume(item.id).catch(() => {});
+    return;
+  }
   await chrome.downloads.cancel(item.id).catch(() => {});
   flyIn(undefined, name);
   await chrome.downloads.erase({id: item.id}).catch(() => {});
-});
+}
+let handing = 0;
+async function markHanding(id, on) {
+  const {handingIds = []} = await chrome.storage.session.get('handingIds');
+  await chrome.storage.session.set({handingIds: on ? [...new Set([...handingIds, id])] : handingIds.filter(x => x !== id)});
+}
+// A new worker (after a reload or a crash) resumes Chrome downloads an old worker paused but never settled.
+async function resumeOrphans() {
+  const {handingIds = []} = await chrome.storage.session.get('handingIds');
+  if (!handingIds.length) return;
+  await chrome.storage.session.set({handingIds: []});
+  for (const id of handingIds) {
+    const [item] = await chrome.downloads.search({id}).catch(() => []);
+    if (item?.state === 'in_progress' && item.paused) await chrome.downloads.resume(id).catch(() => {});
+  }
+}
+resumeOrphans();
 async function parcelReceives(id, waitMs = 45000) {
   if (!id) return false;
   const until = Date.now() + waitMs;
@@ -404,9 +434,10 @@ async function reloadIfUpdated() {
   try {
     const disk = (await (await fetch(chrome.runtime.getURL('manifest.json'), {cache: 'no-store'})).json()).version;
     if (!disk || disk === chrome.runtime.getManifest().version) return false;
-    const {reloadedFor} = await chrome.storage.local.get('reloadedFor');
-    if (reloadedFor === disk) return false; // already reloaded once for it; never loop
-    await chrome.storage.local.set({reloadedFor: disk});
+    if (handing > 0) return false; // wait until Chrome downloads being handed over are settled
+    const {reloadedForDisk} = await chrome.storage.local.get('reloadedForDisk');
+    if (reloadedForDisk === disk) return false; // already reloaded once for these files; never loop
+    await chrome.storage.local.set({reloadedForDisk: disk});
     chrome.runtime.reload();
     return true;
   } catch { return false; }
@@ -421,7 +452,7 @@ async function checkAppVersion() {
     const reply = await chrome.runtime.sendNativeMessage(host, {op: 'ping', instance: await instanceId()});
     await chrome.storage.session.set({off: reply?.off === true, offCheckedAt: Date.now()});
     const app = reply?.version, mine = chrome.runtime.getManifest().version;
-    if (!app || !newer(app, mine)) return;
+    if (!app || !newer(app, mine) || handing > 0) return;
     const {reloadedFor} = await chrome.storage.local.get('reloadedFor');
     if (reloadedFor === app) return;
     await chrome.storage.local.set({reloadedFor: app});

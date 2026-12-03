@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.7.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.7.1.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.7.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.7.1.0")]
 
 sealed class Job {
     public string Id {get;set;}
@@ -184,6 +184,18 @@ sealed partial class Parcel : Form {
                 string url=Value(d,"url");
                 if(!HttpUrl(url))throw new InvalidDataException("Invalid video URL.");
                 Reply(output,new {ok=true,heights=VideoHeights(url,Value(d,"page"),Value(d,"cookies"),Value(d,"agent"),Value(d,"referer"),Value(d,"origin"))});
+                return;
+            } else if(op=="drop") {
+                // Chrome keeps the download after all: withdraw Parcel's copy so there are not two.
+                string id=Value(d,"id");
+                if(!Regex.IsMatch(id??"",@"^[0-9a-f]{32}$"))throw new InvalidDataException("Invalid job.");
+                var queued=Path.Combine(Inbox,id+".json");
+                if(File.Exists(queued)){File.Delete(queued);Reply(output,new {ok=true,dropped=true});return;}
+                var folder=Path.Combine(Data,"drop");
+                Directory.CreateDirectory(folder);
+                File.WriteAllText(Path.Combine(folder,id),"");
+                StartIfNeeded("--tray");
+                Reply(output,new {ok=true,dropped=false,pending=true});
                 return;
             } else if(op=="job") {
                 // Lets the extension keep Chrome's paused copy until Parcel has really started receiving the file.
@@ -424,9 +436,10 @@ sealed partial class Parcel : Form {
         if(changed)Draw();
         ProfilesTick();
         if(helperBusy)UpdateGuide();
-        if(updateBlocked==0)foreach(var c in jobs.Where(j=>j.Status=="Queued"&&j.Captured&&!active.ContainsKey(j.Id)).ToArray())Begin(c);
+        DropTick();
         while(updateBlocked==0&&active.Count<Parallel()) {
-            var job=jobs.FirstOrDefault(j=>j.Status=="Queued");
+            // Downloads taken from Chrome go first: Chrome holds its paused copy until Parcel receives the file.
+            var job=jobs.FirstOrDefault(j=>j.Status=="Queued"&&j.Captured)??jobs.FirstOrDefault(j=>j.Status=="Queued");
             if(job==null)break;
             Begin(job);
         }
@@ -599,7 +612,12 @@ sealed partial class Parcel : Form {
                 output.Position=offset;
                 var buffer=new byte[256*1024];
                 int count;
-                while(!r.Pause&&(count=stream.Read(buffer,0,buffer.Length))>0){output.Write(buffer,0,count);Interlocked.Add(ref r.Bytes,count);}
+                bool first=true;
+                while(!r.Pause&&(count=stream.Read(buffer,0,buffer.Length))>0){
+                    output.Write(buffer,0,count);Interlocked.Add(ref r.Bytes,count);
+                    // The first bytes go to disk at once: they tell the extension Chrome's copy can be dropped.
+                    if(first){output.Flush(true);first=false;}
+                }
                 output.Flush(true);
             }
         }
@@ -849,6 +867,23 @@ sealed partial class Parcel : Form {
             else jobs.Remove(j);
         }
         Save();Draw();
+    }
+    // Drop requests from the extension (see op "drop"): cancel and remove a job Chrome took back.
+    void DropTick(){
+        var folder=Path.Combine(Data,"drop");
+        if(!Directory.Exists(folder))return;
+        bool changed=false;
+        foreach(var file in Directory.GetFiles(folder)){
+            var id=Path.GetFileName(file);
+            DeleteQuietly(file);
+            var j=jobs.FirstOrDefault(x=>x.Id==id);
+            if(j==null||j.Status=="Complete")continue;
+            Run r;
+            Log(id,"Chrome kept this download; removing Parcel's copy");
+            if(active.TryGetValue(id,out r)){r.Cancel=true;r.Pause=true;KillTree(r.Proc);}
+            else {DeletePartials(j);jobs.Remove(j);changed=true;}
+        }
+        if(changed){Save();Draw();}
     }
     void PauseJob(Job j){
         Run r;
