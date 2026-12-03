@@ -118,6 +118,8 @@ sealed partial class Parcel {
         var found=profiles.FirstOrDefault(x=>x.Dir==dir);
         return found!=null?found.ChromeName:dir;
     }
+    bool IsOff(string dir){ProfilePref p;return !String.IsNullOrEmpty(dir)&&prefs.Profiles!=null&&prefs.Profiles.TryGetValue(dir,out p)&&p.Off;}
+    bool HiddenInAll(string dir){ProfilePref p;return !String.IsNullOrEmpty(dir)&&prefs.Profiles!=null&&prefs.Profiles.TryGetValue(dir,out p)&&p.HideInAll;}
     object JobView(Job j){
         Run r;
         active.TryGetValue(j.Id,out r);
@@ -134,22 +136,18 @@ sealed partial class Parcel {
             detail,pct=j.Total>0?Math.Min(100,j.Bytes*100.0/j.Total):-1,
             speed=rate>0?SizeOf(rate)+"/s":"",eta=eta>=0?Duration(eta)+" left":"",
             profile=String.IsNullOrEmpty(j.Profile)?"":j.Profile,profileName=ProfileName(j.Profile),
-            error=j.Error,hasPage=HttpUrl(j.Page),canOpen=j.Status=="Complete"&&File.Exists(j.Path)
+            error=j.Error,hasPage=HttpUrl(j.Page),canOpen=j.Status=="Complete"&&File.Exists(j.Path),hideInAll=HiddenInAll(j.Profile)
         };
     }
     void PushState(){
         if(web==null||!web.Ready||!dirty)return;
         dirty=false;
-        var used=jobs.Select(j=>j.Profile??"").Distinct().ToList();
-        var cards=profiles.Where(p=>p.Installed||used.Contains(p.Dir)).Select(p=>{
-            var pref=prefs.Profiles!=null&&prefs.Profiles.ContainsKey(p.Dir)?prefs.Profiles[p.Dir]:null;
-            return new {dir=p.Dir,name=ProfileName(p.Dir),chromeName=p.ChromeName,installed=p.Installed,off=pref!=null&&pref.Off,folder=ProfileFolder(p.Dir)};
-        }).ToList();
-        var others=profiles.Where(p=>!p.Installed&&!used.Contains(p.Dir)).Select(p=>new {dir=p.Dir,name=p.ChromeName}).ToList();
-        var tabs=new List<object>();
-        foreach(var c in cards)tabs.Add(new {dir=c.dir,name=c.name});
-        foreach(var dir in used.Where(d=>d!=ManualProfile&&!cards.Any(c=>c.dir==d)))tabs.Add(new {dir,name=ProfileName(dir)});
-        if(used.Contains(ManualProfile))tabs.Add(new {dir=ManualProfile,name=ProfileName(ManualProfile)});
+        // Connected profiles get a tab and a settings card. Turned-off profiles leave the main screen
+        // and wait in the "add" list together with profiles that do not have the extension yet.
+        var connected=profiles.Where(p=>p.Installed&&!IsOff(p.Dir)).ToList();
+        var cards=connected.Select(p=>new {dir=p.Dir,name=ProfileName(p.Dir),chromeName=p.ChromeName,folder=ProfileFolder(p.Dir),hideInAll=HiddenInAll(p.Dir)}).ToList();
+        var others=profiles.Where(p=>!connected.Contains(p)).Select(p=>new {dir=p.Dir,name=p.ChromeName,off=p.Installed&&IsOff(p.Dir)}).ToList();
+        var tabs=cards.Select(c=>(object)new {dir=c.dir,name=c.name}).ToList();
         string banner=null,bannerKind=null;
         if(offeredTag!=null&&!applyingUpdate){bannerKind="update";banner="Parcel "+offeredTag.Substring(1)+" is available. It installs in a few seconds and reopens by itself.";}
         else if(helperBusy){bannerKind="helpers";banner=(helperStatus??"Preparing video helpers")+" · one-time download of yt-dlp, Deno and FFmpeg";}
@@ -157,8 +155,8 @@ sealed partial class Parcel {
         string startup=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"Parcel.lnk");
         web.Post(Json.Serialize(new {
             type="state",version=CurrentVersion().ToString(3),
-            jobs=jobs.Select(JobView).ToArray(),
-            tabs,profiles=cards,addable=others,manualFolder=ProfileFolder(ManualProfile),
+            jobs=jobs.Where(j=>!IsOff(j.Profile)).Select(JobView).ToArray(),
+            tabs,profiles=cards,addable=others,
             banner,bannerKind,updateMessage,offered=offeredTag,applying=applyingUpdate,
             settings=new {parallel=Parallel(),startup=File.Exists(startup),notify=!prefs.Quiet}
         }));
@@ -204,9 +202,15 @@ sealed partial class Parcel {
             case "startup":SetStartup(Value(m,"value")=="True");Draw();break;
             case "notify":prefs.Quiet=Value(m,"value")!="True";SavePrefs();Draw();break;
             case "rename":{var name=Value(m,"name").Trim();PrefFor(dir).Name=name.Length==0?null:name.Substring(0,Math.Min(40,name.Length));SavePrefs();Draw();break;}
-            case "profileOff":PrefFor(dir).Off=true;SavePrefs();Draw();ShowToast(ProfileName(dir)+": Parcel is turned off for this profile.");break;
+            case "profileOff":PrefFor(dir).Off=true;SavePrefs();Draw();ShowToast(ProfileName(dir)+" is turned off. Add it again in Settings to turn it back on.");break;
             case "profileOn":PrefFor(dir).Off=false;SavePrefs();Draw();break;
-            case "profileAdd":AddProfile(dir);break;
+            case "profileAdd":{
+                var known=profiles.FirstOrDefault(p=>p.Dir==dir);
+                if(known!=null&&known.Installed){PrefFor(dir).Off=false;SavePrefs();Draw();ShowToast(ProfileName(dir)+" is back in Parcel.");}
+                else AddProfile(dir);
+                break;
+            }
+            case "toggleAll":{var pref=PrefFor(dir);pref.HideInAll=!pref.HideInAll;SavePrefs();Draw();break;}
             case "chooseFolder":ChooseFolder(dir);break;
             case "openFolder":{var folder=ProfileFolder(dir);Directory.CreateDirectory(folder);System.Diagnostics.Process.Start("explorer.exe",Arg(folder));break;}
             case "checkUpdate":CheckUpdate(false);break;

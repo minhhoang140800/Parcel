@@ -126,6 +126,7 @@ legend{padding:0 8px 0 0;font-size:12px;font-weight:700;color:var(--muted)}
 .folder{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);min-width:0}
 .folder .path{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;border-radius:4px;padding:2px 0}
 .folder .path:hover{color:var(--ink);text-decoration:underline}
+.folder .eye[aria-pressed=true]{color:var(--accent)}
 .folder button{width:30px;min-height:28px;padding:0;border-color:transparent;background:transparent}
 .folder button:hover{background:var(--layer)}
 .addrow{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0;font-size:13px}
@@ -210,6 +211,7 @@ const ICON = {
   pausedState: svg('<path d="M9.5 7v10M14.5 7v10"/>', 2),
   more: svg('<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>', 1.6),
   folder: svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
+  eyeOff: svg('<path d="M3 3l18 18"/><path d="M10.6 6.1A9.6 9.6 0 0 1 12 6c6 0 9.5 6 9.5 6a17 17 0 0 1-3 3.7M6.3 7.6A17 17 0 0 0 2.5 12S6 18 12 18a9 9 0 0 0 4.3-1.1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>', 1.8),
   pen: svg('<path d="m14.5 5.5 4 4L9 19H5v-4z"/><path d="m12.5 7.5 4 4"/><path d="M4 22h16"/>', 1.6)
 };
 const STATE = {downloading:['Downloading',ICON.down], queued:['Queued',ICON.clock], paused:['Paused',ICON.pausedState], failed:['Failed',ICON.alert], done:['Done',ICON.check]};
@@ -229,15 +231,15 @@ function color(dir){
 }
 function visibleJobs(){
   const q = query.toLowerCase();
-  return state.jobs.filter(j => (tab === 'all' || j.profile === tab) && (!q || j.name.toLowerCase().includes(q)));
+  return state.jobs.filter(j => (tab === 'all' ? !j.hideInAll : j.profile === tab) && (!q || j.name.toLowerCase().includes(q)));
 }
 function renderTabs(){
-  const list = [{dir:'all', name:'All'}, ...state.tabs.filter(t => t.dir === tab || state.jobs.some(j => j.profile === t.dir))];
+  const list = [{dir:'all', name:'All'}, ...state.tabs];
   if (!list.some(t => t.dir === tab)) tab = 'all';
   $('tabs').replaceChildren(...list.map(t => {
     const b = document.createElement('button');
     b.type = 'button'; b.setAttribute('role','tab'); b.setAttribute('aria-selected', t.dir === tab);
-    const n = t.dir === 'all' ? state.jobs.length : state.jobs.filter(j => j.profile === t.dir).length;
+    const n = t.dir === 'all' ? state.jobs.filter(j => !j.hideInAll).length : state.jobs.filter(j => j.profile === t.dir).length;
     b.innerHTML = `${t.dir === 'all' ? '' : `<span class="dot" style="--dot:${color(t.dir)}"></span>`}<span class="tab-name">${esc(t.name)}</span><span class="count">${n}</span>`;
     b.title = t.name;
     b.onclick = () => { tab = t.dir; render(); };
@@ -282,7 +284,7 @@ function rowFor(job){
   const detail = tr.querySelector('.detail');
   detail.textContent = job.detail; detail.title = job.detail; detail.className = 'detail' + (job.status === 'failed' ? ' err' : '');
   const pl = tr.querySelector('.plabel');
-  pl.hidden = tab !== 'all';
+  pl.hidden = tab !== 'all' || !job.profile || job.profile === 'parcel';
   pl.querySelector('.dot').style.setProperty('--dot', color(job.profile));
   pl.querySelector('.pn').textContent = job.profileName; pl.title = job.profileName;
   const st = tr.querySelector('.state');
@@ -352,25 +354,19 @@ function renderSettings(){
   if (editing) return;
   const cards = state.profiles.map(p => {
     const d = document.createElement('div');
-    d.className = 'card' + (p.off ? ' off' : '');
-    d.innerHTML = `${p.off ? '' : `<button class="close" title="Turn off Parcel for this profile" aria-label="Turn off ${esc(p.name)}">×</button>`}
-      <h3><span class="dot" style="--dot:${color(p.dir)}"></span><span class="pname">${esc(p.name)}</span>${state.profiles.filter(x => x.name === p.name).length > 1 ? `<span class="hint">${esc(p.dir)}</span>` : ''}<button class="edit" title="Rename">${ICON.pen}</button>
-      ${p.off ? '<span style="flex:1"></span><span class="tag">Off</span>' : !p.installed ? '<span style="flex:1"></span><span class="tag">Extension not loaded</span>' : ''}</h3>
-      <div class="folder"><span class="path" title="Change folder">${esc(p.folder)}</span><button title="Open folder" aria-label="Open folder">${ICON.folder}</button></div>
-      ${p.off ? '<div><button class="turn-on">Turn on</button></div>' : ''}`;
-    d.querySelector('.close')?.addEventListener('click', () => send('profileOff', {dir:p.dir}));
-    d.querySelector('.turn-on')?.addEventListener('click', () => send('profileOn', {dir:p.dir}));
+    d.className = 'card';
+    d.innerHTML = `<button class="close" title="Turn off Parcel for this profile" aria-label="Turn off ${esc(p.name)}">×</button>
+      <h3><span class="dot" style="--dot:${color(p.dir)}"></span><span class="pname">${esc(p.name)}</span>${state.profiles.filter(x => x.name === p.name).length > 1 ? `<span class="hint">${esc(p.dir)}</span>` : ''}<button class="edit" title="Rename">${ICON.pen}</button></h3>
+      <div class="folder"><span class="path" title="Change folder">${esc(p.folder)}</span><button class="eye" title="${p.hideInAll ? 'Hidden from All. Click to show these downloads in All' : 'Shown in All. Click to keep these downloads only in their own tab'}" aria-pressed="${p.hideInAll}">${p.hideInAll ? ICON.eyeOff : ICON.eye}</button><button class="open" title="Open folder" aria-label="Open folder">${ICON.folder}</button></div>
+`;
+    d.querySelector('.close').onclick = () => send('profileOff', {dir:p.dir});
     d.querySelector('.path').onclick = () => send('chooseFolder', {dir:p.dir});
-    d.querySelector('.folder button').onclick = () => send('openFolder', {dir:p.dir});
+    d.querySelector('.folder .open').onclick = () => send('openFolder', {dir:p.dir});
+    d.querySelector('.folder .eye').onclick = () => send('toggleAll', {dir:p.dir});
     d.querySelector('.edit').onclick = () => rename(d, p);
     return d;
   });
-  const manual = document.createElement('div');
-  manual.className = 'card';
-  manual.innerHTML = `<h3><span class="dot" style="--dot:${color('parcel')}"></span><span class="pname">Added in Parcel</span></h3><div class="folder"><span class="path" title="Change folder">${esc(state.manualFolder)}</span><button title="Open folder" aria-label="Open folder">${ICON.folder}</button></div>`;
-  manual.querySelector('.path').onclick = () => send('chooseFolder', {dir:'parcel'});
-  manual.querySelector('.folder button').onclick = () => send('openFolder', {dir:'parcel'});
-  $('cards').replaceChildren(...cards, manual);
+  $('cards').replaceChildren(...cards);
   const add = $('addable');
   if (!state.addable.length){ add.replaceChildren(); return; }
   add.innerHTML = '<div class="hint" style="margin:6px 0 2px">Add Parcel to another Chrome profile</div>';
@@ -378,7 +374,7 @@ function renderSettings(){
     const r = document.createElement('div');
     r.className = 'addrow';
     const twin = state.addable.filter(x => x.name === p.name).length + state.profiles.filter(x => x.chromeName === p.name).length > 1;
-    r.innerHTML = `<span>${esc(p.name)}${twin ? ` <span class="hint">(${esc(p.dir)})</span>` : ''}</span><button>Add</button>`;
+    r.innerHTML = `<span>${esc(p.name)}${twin ? ` <span class="hint">(${esc(p.dir)})</span>` : ''}${p.off ? ' <span class="tag">Off</span>' : ''}</span><button>Add</button>`;
     r.querySelector('button').onclick = () => send('profileAdd', {dir:p.dir});
     add.append(r);
   }

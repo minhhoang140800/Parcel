@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.4.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.5.0.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.4.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.5.0.0")]
 
 sealed class Job {
     public string Id {get;set;}
@@ -796,7 +796,7 @@ sealed partial class Parcel : Form {
         foreach(var p in lines.Where(p=>HttpUrl(p[0].Trim()))){
             var url=p[0].Trim();
             bool named=p.Length>1&&p[1].Trim().Length>0;
-            Enqueue(url,"",named?p[1]:"",ProfileFolder(ManualProfile),IsYouTubeUrl(url),null,0,named).Profile=ManualProfile;
+            Enqueue(url,"",named?p[1]:"",DefaultFolder(),IsYouTubeUrl(url),null,0,named);
             added++;
         }
         if(added>0){Save();Draw();}

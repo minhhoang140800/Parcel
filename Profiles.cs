@@ -13,6 +13,8 @@ sealed class ProfilePref {
     public string Name {get;set;}
     public string Folder {get;set;}
     public bool Off {get;set;}
+    // Downloads from this profile stay in its own tab but leave the All tab.
+    public bool HideInAll {get;set;}
 }
 
 sealed class ChromeProfile {
