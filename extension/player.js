@@ -167,17 +167,34 @@
     }
     return null;
   }
+  // Streams seen in this frame, best match for this player first (its length is the strongest hint).
+  async function seenStreams(element) {
+    try { return (await ask({op:'streams', duration: Number.isFinite(element.duration) ? element.duration : 0})).items || []; }
+    catch (e) { if (/invalidated/i.test(e.message)) throw e; return []; }
+  }
   async function sources(element) {
     const media = element.currentSrc || element.src || '';
     if (site) {
       if (!site.page) return {page: {url: location.href}};
       const link = permalink(element);
-      return link ? {page: {url: link}} : {missing: true};
+      if (link) return {page: {url: link}};
+      // No post link in a feed: offer the streams this player loaded, if Parcel saw any.
+      const streams = await seenStreams(element);
+      return streams.length ? {streams, page: {url: location.href}} : {missing: true};
     }
-    if (/^https?:\/\//i.test(media) && !/\.(m3u8|mpd)([?#]|$)/i.test(media)) return {file: {url: media}};
-    let streams = [];
-    try { streams = (await ask({op:'streams'})).items || []; } catch (e) { if (/invalidated/i.test(e.message)) throw e; }
-    if (/^https?:\/\//i.test(media)) streams = [{url: media, kind: /\.mpd/i.test(media) ? 'dash' : 'hls'}, ...streams.filter(s => s.url !== media)];
+    const direct = /^https?:\/\//i.test(media);
+    if (direct && !/\.(m3u8|mpd)([?#]|$)/i.test(media)) {
+      // An address without an extension may still be a playlist; trust the type Chrome saw for it.
+      const streams = await seenStreams(element);
+      const seen = streams.find(s => s.url === media);
+      if (!seen || seen.kind === 'file') return {file: {url: media}};
+      return {streams: [seen, ...streams.filter(s => s !== seen)], page: {url: location.href}};
+    }
+    let streams = await seenStreams(element);
+    if (direct) {
+      const seen = streams.find(s => s.url === media) || {url: media, kind: /\.mpd/i.test(media) ? 'dash' : 'hls'};
+      streams = [seen, ...streams.filter(s => s.url !== media)];
+    }
     return {streams, page: {url: location.href}};
   }
 
@@ -234,8 +251,9 @@
     if (!common) return false;
     const player = [];
     for (let n = up(v); n && player.length < 4 && n !== document.body && n !== document.documentElement; n = up(n)) player.push(n);
-    if (common !== document.body && common !== document.documentElement && !player.includes(common)) return false;
     if (common === element) return true;
+    // Controls live inside the player box; a page dialog that only shares <body> with the video does not count.
+    if (!player.includes(common)) return false;
     // A dialog or panel that shares a parent with the player still spills outside the player box; controls do not.
     const e = element.getBoundingClientRect();
     return [v, ...player].some(n => {
@@ -261,10 +279,18 @@
   let size = {w: 112, h: 32};
   function spot(v) {
     const r = v.getBoundingClientRect(), c = clipBox(v);
-    const top = r.top + 10, right = Math.min(innerWidth - 8, r.right - 10), left = right - size.w, bottom = top + size.h;
+    const top = r.top + 10, right = r.right - 10, left = right - size.w, bottom = top + size.h;
     if (left < Math.max(c.left, r.left) || top < c.top || right > c.right || bottom > Math.min(c.bottom, r.bottom)) return null;
-    const points = [[left + 2, top + 2], [right - 2, top + 2], [left + 2, bottom - 2], [right - 2, bottom - 2], [(left + right) / 2, (top + bottom) / 2]];
-    return points.every(([x, y]) => belongs(v, topAt(x, y))) ? {top, left, right, bottom} : null;
+    // Probe the whole button area on a fine grid so a thin bar between sample points cannot slip through.
+    const seen = new Map();
+    for (let y = top + 2; y <= bottom - 2; y += Math.max(4, (size.h - 4) / 3)) {
+      for (let x = left + 2; x <= right - 2 + 0.5; x += 6) {
+        const element = topAt(Math.min(x, right - 2), y);
+        if (!seen.has(element)) seen.set(element, belongs(v, element));
+        if (!seen.get(element)) return null;
+      }
+    }
+    return {top, left, right, bottom};
   }
   function videoAt(x, y) {
     const top = topAt(x, y);
@@ -327,7 +353,8 @@
   }
   document.addEventListener('pointermove', onMove, {passive:true});
   overlay.addEventListener('pointerleave', () => hide());
-  addEventListener('scroll', position, true);
+  let scrollFrame = 0;
+  addEventListener('scroll', () => { if (!scrollFrame && overlay.style.display !== 'none') scrollFrame = requestAnimationFrame(() => { scrollFrame = 0; position(); }); }, true);
   addEventListener('resize', position);
   document.addEventListener('fullscreenchange', position);
 

@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.5.3.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.0.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.5.3.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.6.0.0")]
 
 sealed class Job {
     public string Id {get;set;}
@@ -33,6 +33,9 @@ sealed class Job {
     // Netscape cookie text from Chrome, protected with Windows DPAPI for the current user. Cleared when the job completes.
     public string Cookies {get;set;}
     public string Agent {get;set;}
+    // Referer and Origin Chrome sent when the player loaded this address; some CDNs refuse requests without them.
+    public string Referer {get;set;}
+    public string Origin {get;set;}
     // Rename the finished video to the title reported by yt-dlp.
     public bool AutoName {get;set;}
     // Chrome profile folder name ("Default", "Profile 1"), "parcel" for links added in the app, empty when unknown.
@@ -172,7 +175,7 @@ sealed partial class Parcel : Form {
             } else if(op=="formats") {
                 string url=Value(d,"url");
                 if(!HttpUrl(url))throw new InvalidDataException("Invalid video URL.");
-                Reply(output,new {ok=true,heights=VideoHeights(url,Value(d,"page"),Value(d,"cookies"),Value(d,"agent"))});
+                Reply(output,new {ok=true,heights=VideoHeights(url,Value(d,"page"),Value(d,"cookies"),Value(d,"agent"),Value(d,"referer"),Value(d,"origin"))});
                 return;
             } else if(op=="show") {
                 if(!StartIfNeeded(""))SignalShow();
@@ -374,6 +377,8 @@ sealed partial class Parcel : Form {
                     job.Cookies=Value(msg,"cookies");
                     job.Agent=Value(msg,"agent");
                     if(job.Agent.Length>400)job.Agent=null;
+                    job.Referer=HttpUrl(Value(msg,"referer"))?Value(msg,"referer"):null;
+                    job.Origin=OriginValue(Value(msg,"origin"));
                     Save(); changed=true;
                 }
                 File.Delete(file);
@@ -463,7 +468,7 @@ sealed partial class Parcel : Form {
             string error=null; bool finished=false;
             try {
                 Directory.CreateDirectory(Path.GetDirectoryName(j.Path));
-                if(j.Video)Video(r);
+                if(j.Video)VideoWithRefresh(r);
                 else {
                     try {Transfer(r);}
                     catch(HtmlPageException){
@@ -525,7 +530,9 @@ sealed partial class Parcel : Form {
         var request=(HttpWebRequest)WebRequest.Create(j.Url);
         request.Timeout=20000;request.ReadWriteTimeout=30000;
         request.AutomaticDecompression=DecompressionMethods.None;
-        if(HttpUrl(j.Page))request.Referer=j.Page;
+        if(HttpUrl(j.Referer))request.Referer=j.Referer;
+        else if(HttpUrl(j.Page))request.Referer=j.Page;
+        if(j.Origin!=null)request.Headers["Origin"]=j.Origin;
         request.UserAgent=String.IsNullOrEmpty(j.Agent)?BrowserAgent:j.Agent;
         request.CookieContainer=CookieJar(Unprotect(j.Cookies))??new CookieContainer();
         if(offset>0){request.AddRange(offset);request.Headers["If-Range"]=j.Validator;}
@@ -580,7 +587,10 @@ sealed partial class Parcel : Form {
         return host=="youtu.be"||host=="youtube.com"||host.EndsWith(".youtube.com",StringComparison.Ordinal)||host.EndsWith(".youtube-nocookie.com",StringComparison.Ordinal);
     }
     // Browser context for yt-dlp. YouTube works best with yt-dlp's own clients, so Chrome cookies are not passed there.
-    static string AddBrowserContext(List<string> args,string url,string page,string cookies,string agent){
+    static string OriginValue(string value){
+        return !String.IsNullOrEmpty(value)&&value.Length<300&&Regex.IsMatch(value,@"^https?://[^/\s]+$",RegexOptions.IgnoreCase)?value:null;
+    }
+    static string AddBrowserContext(List<string> args,string url,string page,string cookies,string agent,string referer=null,string origin=null){
         if(IsYouTubeUrl(url))return null;
         string file=null;
         if(!String.IsNullOrEmpty(cookies)&&cookies.Contains("\t")){
@@ -590,17 +600,21 @@ sealed partial class Parcel : Form {
             File.WriteAllText(file,cookies.StartsWith("#")?cookies:"# Netscape HTTP Cookie File\n"+cookies);
             args.Add("--cookies");args.Add(file);
         }
-        if(HttpUrl(page)&&page!=url){args.Add("--referer");args.Add(page);}
+        // The Referer Chrome actually sent beats the page address: players often send only the site origin.
+        if(HttpUrl(referer)){args.Add("--referer");args.Add(referer);}
+        else if(HttpUrl(page)&&page!=url){args.Add("--referer");args.Add(page);}
+        origin=OriginValue(origin);
+        if(origin!=null){args.Add("--add-header");args.Add("Origin:"+origin);}
         if(!String.IsNullOrEmpty(agent)){args.Add("--user-agent");args.Add(agent);}
         return file;
     }
     static void DeleteQuietly(string file){try{if(file!=null&&File.Exists(file))File.Delete(file);}catch(Exception){}}
-    static int[] VideoHeights(string url,string page,string cookies,string agent){
+    static int[] VideoHeights(string url,string page,string cookies,string agent,string referer=null,string origin=null){
         var tool=VideoTool("yt-dlp.exe");
         if(!File.Exists(tool))throw new IOException("Parcel is still downloading its video helpers. Try again in a minute.");
         var args=new List<string>{"--ignore-config","--no-playlist","--socket-timeout","12","--retries","1","--skip-download","--dump-single-json","--no-warnings"};
         AddVideoRuntime(args);
-        string cookieFile=AddBrowserContext(args,url,page,cookies,agent);
+        string cookieFile=AddBrowserContext(args,url,page,cookies,agent,referer,origin);
         args.Add("--");args.Add(url);
         var start=new ProcessStartInfo(tool,String.Join(" ",args.Select(Arg))){UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true,RedirectStandardOutput=true};
         try {
@@ -639,8 +653,29 @@ sealed partial class Parcel : Form {
     static string FormatSort(int height){
         return (height>0?"res:"+height:"res")+",vcodec:h264,acodec:aac,ext:mp4:m4a";
     }
-    void Video(Run r) {
+    // A stream address from the page can expire or be refused later (signed CDN links, resumed jobs).
+    // Then yt-dlp looks for the video again on the page that played it, with the same sign-in.
+    void VideoWithRefresh(Run r){
         var j=r.Job;
+        try {Video(r);}
+        catch(IOException e){
+            if(r.Pause||!LinkRefused(e.Message)||!HttpUrl(j.Page)||j.Page==j.Url||IsYouTubeUrl(j.Url))throw;
+            Log(j.Id,"Stream address refused or expired, finding the video again on "+j.Page);
+            DeletePartials(j);
+            Video(r,j.Page);
+        }
+    }
+    static bool LinkRefused(string m){return Regex.IsMatch(m??"",@"HTTP Error (403|404|410)|\((403|404|410)\)|Forbidden|Gone|expired",RegexOptions.IgnoreCase);}
+    // Picks exactly the chosen height when the source has it, otherwise the nearest one below (via -S).
+    static string FormatChoice(int height,bool merge){
+        string any=merge?"bv*+ba/b":"b/bv*";
+        if(height<=0)return any;
+        string h="[height="+height+"]";
+        return (merge?"bv*"+h+"+ba/b"+h:"b"+h+"/bv*"+h)+"/"+any;
+    }
+    void Video(Run r,string source=null) {
+        var j=r.Job;
+        source=source??j.Url;
         string tool=Path.Combine(Root,"tools","yt-dlp.exe");
         WaitForHelpers(r);
         string ff=Path.Combine(Root,"tools","ffmpeg.exe");
@@ -652,13 +687,14 @@ sealed partial class Parcel : Form {
             "--concurrent-fragments","4","--progress","--progress-template",
             "download:PARCEL|%(progress.downloaded_bytes)s|%(progress.total_bytes,progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s",
             "--print","after_move:PARCELDONE|%(filepath)s|%(title)s",
-            "-f",merge?"bv*+ba/b":"b/bv*",
+            "-f",FormatChoice(j.Height,merge),
             "-S",FormatSort(j.Height),"-o",output};
         if(merge){args.Add("--merge-output-format");args.Add("mp4");args.Add("--remux-video");args.Add("mp4");args.Add("--ffmpeg-location");args.Add(ff);}
         string deno=Path.Combine(Root,"tools","deno.exe");
         AddVideoRuntime(args);
-        string cookieFile=AddBrowserContext(args,j.Url,j.Page,Unprotect(j.Cookies),j.Agent);
-        args.Add("--");args.Add(j.Url);
+        bool stream=source==j.Url;
+        string cookieFile=AddBrowserContext(args,source,j.Page,Unprotect(j.Cookies),j.Agent,stream?j.Referer:null,stream?j.Origin:null);
+        args.Add("--");args.Add(source);
         Log(j.Id,"Helpers: yt-dlp present; FFmpeg="+merge+"; Deno="+File.Exists(deno)+"; Cookies="+(cookieFile!=null));
         var info=new ProcessStartInfo(tool,String.Join(" ",args.Select(Arg))){UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true,RedirectStandardOutput=true,
             StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
