@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.6.4.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.5.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.6.4.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.6.5.0")]
 
 sealed class Job {
     public string Id {get;set;}
@@ -202,6 +202,10 @@ sealed partial class Parcel : Form {
             Reply(output,new {ok=true});
         } catch(Exception e) { Log("CHROME ERROR",e.Message); try { Reply(output,new {ok=false,error=e.Message}); } catch {} }
     }
+    // Bytes of the file actually written so far; an empty .part (headers only) does not count as received.
+    static long PartBytes(string path){
+        try {var f=new FileInfo(path+".part");return f.Exists?f.Length:0;} catch(Exception){return 0;}
+    }
     static object JobState(string id){
         if(!Regex.IsMatch(id??"",@"^[0-9a-f]{32}$"))return new {ok=false,error="Invalid job."};
         if(File.Exists(Path.Combine(Inbox,id+".json")))return new {ok=true,status="Queued",received=false};
@@ -210,7 +214,7 @@ sealed partial class Parcel : Form {
             var list=File.Exists(path)?Json.Deserialize<List<Job>>(File.ReadAllText(path)):new List<Job>();
             var j=list.FirstOrDefault(x=>x.Id==id);
             if(j==null)return new {ok=true,status="Unknown",received=false};
-            bool received=j.Status=="Complete"||(j.Status=="Downloading"&&!String.IsNullOrEmpty(j.Path)&&File.Exists(j.Path+".part"));
+            bool received=j.Status=="Complete"||(j.Status=="Downloading"&&!String.IsNullOrEmpty(j.Path)&&PartBytes(j.Path)>0);
             return new {ok=true,status=j.Status,received,error=j.Error};
         } catch(Exception e){return new {ok=true,status="Unknown",received=false,error=e.Message};}
     }

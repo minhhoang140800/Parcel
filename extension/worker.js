@@ -97,7 +97,9 @@ function shortName(name, max = 200) {
   return name.slice(0, max - ext.length).replace(/[. ]+$/, '') + ext;
 }
 // Programs and scripts stay in Chrome so its Safe Browsing check and warnings still apply to them.
-const RISKY = /\.(exe|msi|msix|msixbundle|appx|bat|cmd|com|scr|pif|cpl|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|jar|lnk|reg|apk|dmg|pkg|iso|img|vhd|vhdx)$/i;
+const RISKY = /\.(exe|msi|msix|msixbundle|appx|bat|cmd|com|scr|pif|cpl|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|jar|lnk|reg|apk|dmg|pkg|iso|img|vhd|vhdx)\s*$/i;
+const RISKY_TYPE = /^application\/(x-msdownload|x-msdos-program|x-msi|x-ms-installer|x-ms-shortcut|vnd\.microsoft\.portable-executable|x-dosexec|x-executable|vnd\.android\.package-archive|java-archive|x-java-archive|x-apple-diskimage|x-iso9660-image|x-bat|x-sh|hta)$/i;
+function decodeURIComponentSafe(value) { try { return decodeURIComponent(value); } catch { return value; } }
 function headerMap(details) {
   return Object.fromEntries((details.responseHeaders || []).map(h => [h.name.toLowerCase(), h.value || '']));
 }
@@ -113,7 +115,8 @@ chrome.webRequest.onHeadersReceived.addListener(details => {
   const headers = headerMap(details);
   const type = (headers['content-type'] || '').split(';')[0].trim().toLowerCase();
   if (!headers['www-authenticate'] && (/attachment/i.test(headers['content-disposition'] || '') || BINARY.test(type))) {
-    attachments.set(details.url, {at: Date.now(), name: dispositionName(headers['content-disposition'])});
+    attachments.set(details.url, {at: Date.now(), name: dispositionName(headers['content-disposition']), type,
+      rawName: headers['content-disposition'] || ''});
     if (attachments.size > 256) attachments.delete(attachments.keys().next().value);
   }
 }, {urls:['http://*/*','https://*/*']}, ['responseHeaders']);
@@ -322,7 +325,11 @@ chrome.downloads.onCreated.addListener(async item => {
   const name = item.filename?.split(/[\\/]/).pop() || seen.name || '';
   let path = '';
   try { path = new URL(url).pathname; } catch {}
-  if (RISKY.test(name) || (!name && RISKY.test(path)) || (item.danger && !['safe', 'accepted'].includes(item.danger))) return;
+  // Any sign of a program keeps it in Chrome: Chrome's name, the server's name (before shortening), the address
+  // (Parcel borrows its extension when the name has none) or the content type.
+  const rawNames = (seen.rawName.match(/filename\*?\s*=\s*("[^"]*"|[^;]*)/gi) || []).map(p => decodeURIComponentSafe(p.replace(/^[^=]*=\s*/, '').replace(/^"|"$/g, '').replace(/^[\w-]*'[^']*'/, '')).trim());
+  if ([name, seen.name, path, ...rawNames].some(n => RISKY.test(n || '')) || RISKY_TYPE.test(seen.type || '') ||
+      (item.mime && RISKY_TYPE.test(item.mime)) || (item.danger && !['safe', 'accepted'].includes(item.danger))) return;
   try { await chrome.downloads.pause(item.id); } catch { return; }
   let reply;
   try { reply = await send(url, name, item.referrer || '', false, 0, [], {}, true); }
