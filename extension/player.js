@@ -62,8 +62,11 @@
   ];
   const site = SITES.find(s => s.host.test(location.hostname));
   const majorPlayer = element => {
+    if (!element?.isConnected) return false;
     const box = element.getBoundingClientRect();
-    return box.width >= 200 && box.height >= 110 && getComputedStyle(element).visibility !== 'hidden';
+    if (box.width < 200 || box.height < 110 || box.bottom <= 0 || box.right <= 0 || box.top >= innerHeight || box.left >= innerWidth) return false;
+    try { if (element.checkVisibility && !element.checkVisibility({opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true})) return false; } catch {}
+    return getComputedStyle(element).visibility !== 'hidden';
   };
 
   const overlay = document.createElement('div');
@@ -86,10 +89,13 @@
   label.textContent = 'Download';
   button.append(icon, label);
   button.title = 'Download with Parcel';
-  button.style.cssText = 'display:inline-flex;align-items:center;gap:6px;cursor:pointer;border:0;border-radius:9px;background:#F39278;color:#203739;font:600 13px Segoe UI,sans-serif;padding:8px 12px;box-shadow:0 2px 8px #0003';
+  // Same look as the Parcel window: teal primary button, white text.
+  button.style.cssText = 'display:inline-flex;align-items:center;gap:6px;cursor:pointer;border:1px solid rgba(255,255,255,.22);border-radius:7px;background:#084859;color:#fff;font:600 13px Segoe UI,sans-serif;padding:7px 12px;box-shadow:0 2px 10px rgba(0,0,0,.28)';
+  button.onpointerenter = () => button.style.background = '#0e596c';
+  button.onpointerleave = () => button.style.background = '#084859';
   const panel = document.createElement('div');
   panel.hidden = true;
-  panel.style.cssText = 'position:absolute;right:0;top:calc(100% + 5px);min-width:190px;max-width:300px;max-height:300px;overflow:auto;background:#fffcf9;color:#203739;border:1px solid #ead7cc;border-radius:10px;box-shadow:0 6px 18px #0003;padding:5px;font:13px Segoe UI,sans-serif';
+  panel.style.cssText = 'position:absolute;right:0;top:calc(100% + 5px);min-width:190px;max-width:300px;max-height:300px;overflow:auto;background:#fff;color:#192825;border:1px solid #e0d9d1;border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,.18);padding:5px;font:13px Segoe UI,sans-serif';
   shadow.append(button, panel);
   let generation = 0;
   const cache = new Map();
@@ -111,7 +117,7 @@
   }
   function heading(text) {
     const item = document.createElement('div');
-    item.style.cssText = 'padding:6px 9px 3px;color:#7a6a60;font-size:11px;text-transform:uppercase;letter-spacing:.04em';
+    item.style.cssText = 'padding:6px 9px 3px;color:#535e59;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em';
     item.textContent = text;
     panel.append(item);
   }
@@ -124,11 +130,11 @@
     item.append(main);
     if (hint) {
       const side = document.createElement('span');
-      side.style.color = '#7a6a60';
+      side.style.color = '#535e59';
       side.textContent = hint;
       item.append(side);
     }
-    item.onpointerenter = () => item.style.background = '#fbe3d4';
+    item.onpointerenter = () => item.style.background = '#e3efed';
     item.onpointerleave = () => item.style.background = 'transparent';
     item.onclick = e => { if (e.isTrusted) action(); };
     panel.append(item);
@@ -185,28 +191,37 @@
     }
     return null;
   }
-  function allVideos() {
-    if (Date.now() - shadowScan > 2500) {
-      shadowScan = Date.now();
-      shadowVideos = [];
+  function scanShadows() {
+    if (Date.now() - shadowScan < 3000) return;
+    shadowScan = Date.now();
+    (window.requestIdleCallback || setTimeout)(() => {
+      const found = [];
       const walk = root => {
         for (const element of root.querySelectorAll('*')) if (element.shadowRoot) {
-          shadowVideos.push(...element.shadowRoot.querySelectorAll('video'));
+          found.push(...element.shadowRoot.querySelectorAll('video'));
           walk(element.shadowRoot);
         }
       };
       try { walk(document); } catch {}
-    }
+      shadowVideos = found;
+    });
+  }
+  function allVideos() {
+    scanShadows();
     return [...document.querySelectorAll('video'), ...shadowVideos];
   }
   function videoAt(x, y) {
     const hit = videoInRoot(document, x, y);
     if (hit && majorPlayer(hit)) return hit;
     // Player controls often cover the video and catch the pointer.
+    const top = document.elementFromPoint(x, y);
     return allVideos().find(v => {
-      if (!v.isConnected || !majorPlayer(v)) return false;
+      if (!majorPlayer(v)) return false;
       const b = v.getBoundingClientRect();
-      return x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
+      if (!(x >= b.left && x <= b.right && y >= b.top && y <= b.bottom)) return false;
+      let box = v.parentElement || v.getRootNode()?.host;
+      for (let i = 0; box && i < 4; i++, box = box.parentElement || box.getRootNode()?.host) if (box.contains(top)) return true;
+      return false;
     });
   }
 
@@ -218,12 +233,20 @@
     overlay.style.top = Math.max(4, r.top + 10) + 'px';
     overlay.style.left = Math.max(4, Math.min(innerWidth - 8, r.right - 10) - overlay.offsetWidth) + 'px';
   }
-  function hide() {
+  function hide(delay = 250) {
     clearTimeout(hideTimer);
     hideTimer = setTimeout(() => {
       if (panel.hidden && !overlay.matches(':hover') && !overlay.matches(':focus-within')) overlay.style.display = 'none';
-    }, 700);
+    }, delay);
   }
+  // While the button is up, drop it as soon as its video disappears, hides or scrolls away (single-page sites swap videos).
+  setInterval(() => {
+    if (overlay.style.display === 'none' || !panel.hidden) return;
+    if (!majorPlayer(video)) { overlay.style.display = 'none'; return; }
+    position();
+  }, 400);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { closePanel(); overlay.style.display = 'none'; } });
+  document.documentElement.addEventListener('pointerleave', () => hide(0));
   function onMove(e) {
     if (updateFrame) return;
     const x = e.clientX, y = e.clientY;
@@ -247,7 +270,7 @@
     });
   }
   document.addEventListener('pointermove', onMove, {passive:true});
-  overlay.addEventListener('pointerleave', hide);
+  overlay.addEventListener('pointerleave', () => hide());
   addEventListener('scroll', position, true);
   addEventListener('resize', position);
   document.addEventListener('fullscreenchange', position);
