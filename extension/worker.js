@@ -65,6 +65,17 @@ const SEGMENT = /\.(ts|m4s|m4a|aac|vtt|webvtt|key|jpg|png)(?:[?#]|$)|[?&](bytest
 const FILE_EXT = /\.(mp4|m4v|webm|mov|mkv|flv)(?:[?#]|$)/i;
 const SKIP_HOST = /(^|\.)(googlevideo\.com|doubleclick\.net|googlesyndication\.com|imasdk\.googleapis\.com)$/i;
 
+// File name from Content-Disposition (filename*=UTF-8''... wins over filename=). Links such as Google Drive's
+// ".../download?id=..." carry the real name only here.
+function dispositionName(value) {
+  if (!value) return '';
+  const star = /filename\*\s*=\s*([\w-]*)'[^']*'([^;]+)/i.exec(value);
+  if (star) { try { return decodeURIComponent(star[2].trim().replace(/^"|"$/g, '')).split(/[\\/]/).pop().slice(0, 200); } catch {} }
+  const plain = /filename\s*=\s*("((?:[^"\\]|\\.)*)"|[^;]+)/i.exec(value);
+  if (!plain) return '';
+  const name = plain[2] !== undefined ? plain[2].replace(/\\(.)/g, '$1') : plain[1].trim();
+  return name.split(/[\\/]/).pop().slice(0, 200);
+}
 function headerMap(details) {
   return Object.fromEntries((details.responseHeaders || []).map(h => [h.name.toLowerCase(), h.value || '']));
 }
@@ -80,7 +91,7 @@ chrome.webRequest.onHeadersReceived.addListener(details => {
   const headers = headerMap(details);
   const type = (headers['content-type'] || '').split(';')[0].trim().toLowerCase();
   if (!headers['www-authenticate'] && (/attachment/i.test(headers['content-disposition'] || '') || BINARY.test(type))) {
-    attachments.set(details.url, Date.now());
+    attachments.set(details.url, {at: Date.now(), name: dispositionName(headers['content-disposition'])});
     if (attachments.size > 256) attachments.delete(attachments.keys().next().value);
   }
 }, {urls:['http://*/*','https://*/*']}, ['responseHeaders']);
@@ -278,22 +289,24 @@ chrome.tabs.onUpdated.addListener((id, change) => {
 });
 
 chrome.downloads.onCreated.addListener(async item => {
-  const {capture = false} = await chrome.storage.local.get('capture');
+  // On unless turned off in the popup (Parcel takes over file downloads, like a download manager should).
+  const {capture = true} = await chrome.storage.local.get('capture');
   if ((await chrome.storage.session.get('off')).off) return;
   const url = item.finalUrl || item.url;
   if (!capture || !http(url) || item.incognito || item.state !== 'in_progress') return;
   const seen = attachments.get(url) || attachments.get(item.url);
-  if (!seen || Date.now() - seen > 20000) return;
+  if (!seen || Date.now() - seen.at > 20000) return;
   attachments.delete(url);
   try { await chrome.downloads.pause(item.id); } catch { return; }
+  const name = item.filename?.split(/[\\/]/).pop() || seen.name || '';
   try {
-    await send(url, item.filename?.split(/[\\/]/).pop() || '', item.referrer || '');
+    await send(url, name, item.referrer || '');
   } catch {
     await chrome.downloads.resume(item.id).catch(() => {});
     return;
   }
   await chrome.downloads.cancel(item.id).catch(() => {});
-  flyIn(undefined, item.filename?.split(/[\\/]/).pop());
+  flyIn(undefined, name);
   await chrome.downloads.erase({id: item.id}).catch(() => {});
 });
 

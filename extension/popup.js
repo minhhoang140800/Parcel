@@ -23,7 +23,7 @@ function button(text, action, primary) {
 (async () => {
   const prefs = await chrome.storage.local.get(['folder', 'capture']);
   $('folder').value = prefs.folder || '';
-  $('capture').checked = prefs.capture === true;
+  $('capture').checked = prefs.capture !== false;
   $('save').onclick = async () => {
     const folder = $('folder').value.trim();
     if (folder && !/^[a-z]:\\/i.test(folder)) { status('Use an absolute Windows path, such as D:\\Downloads.'); return; }
