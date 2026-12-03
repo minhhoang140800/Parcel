@@ -1,5 +1,6 @@
 *.exe
 *.dll
+!lib/*.dll
 *.pdb
 *.zip
 *.log

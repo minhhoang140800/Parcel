@@ -38,6 +38,8 @@
   }
   
   window.__parcelPlayer = true;
+  let profileOff = false;
+  try { chrome.runtime.sendMessage({op:'state'}).then(r => { profileOff = r?.off === true; }, () => {}); } catch {}
   window.__parcelFly = (...args) => parcelFly(...args); // lets the worker and tests reuse the effect in this isolated world
   const alive = () => { try { return !!chrome.runtime?.id; } catch { return false; } };
   let video, hideTimer, updateFrame, shadowVideos = [], shadowScan = 0, hiddenHere = false;
@@ -228,7 +230,7 @@
     updateFrame = requestAnimationFrame(() => {
       updateFrame = 0;
       if (!alive()) { teardown(); return; }
-      if (hiddenHere) return;
+      if (hiddenHere || profileOff) return;
       if (!panel.hidden || overlay.matches(':hover') || overlay.matches(':focus-within')) return;
       let found = videoAt(x, y);
       // Show only when the pointer is in the top-right corner of the player, where the button sits.

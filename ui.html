@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Parcel</title>
+<style>
+:root{
+  color-scheme:light;
+  --surface:#fffcf9;--layer:#fff;--soft:#f4f1ed;--line:#e0d9d1;--control:#8b8075;--ink:#192825;--muted:#535e59;
+  --accent:#084859;--accent-hover:#0e596c;--accent-pressed:#073947;--on-accent:#fff;
+  --selected:#e3efed;--peach:#fbe3d4;--peach-ink:#763b2d;--ok:#186544;--ok-bg:#e4f1e8;--error:#9b3529;--error-bg:#fae8e2;
+  --focus:#126785;--veil:rgb(25 32 30 / 27%);
+  font:14px/1.4 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;background:var(--surface);color:var(--ink);overflow:hidden;user-select:none}
+button,input,select,textarea{font:inherit;color:inherit}
+button,.search,select{border:1px solid var(--control);border-radius:7px;background:var(--layer);min-height:34px}
+button{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:0 12px;font-weight:600;cursor:pointer;white-space:nowrap}
+button:hover:not(:disabled),select:hover{background:var(--soft)}
+button:active:not(:disabled){background:var(--selected)}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.primary{background:var(--accent);color:var(--on-accent);border-color:transparent}
+.primary:hover:not(:disabled){background:var(--accent-hover)}
+.primary:active:not(:disabled){background:var(--accent-pressed)}
+.ghost{border-color:transparent;background:transparent}
+.icon{display:block;width:16px;height:16px;flex:none}
+.app{height:100%;display:flex;flex-direction:column;gap:14px;padding:20px 24px 14px}
+.heading,.toolbar,.footer,.dialog-head,.dialog-actions,.setting,.banner{display:flex;align-items:center;justify-content:space-between;gap:12px}
+h1,h2,h3,p{margin:0}
+h1{font-family:"Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;font-size:28px;line-height:34px;font-weight:650;letter-spacing:-.5px}
+.summary,.hint,.footer{color:var(--muted);font-size:12px}
+.summary{margin-top:3px;min-height:17px}
+.actions{display:flex;gap:8px}
+.banner{padding:9px 9px 9px 14px;border:1px solid var(--line);border-radius:9px;background:var(--soft);font-size:13px}
+.banner.update{background:var(--selected);border-color:#bcd7d3}
+.tabs{display:flex;gap:3px;min-width:0;flex-wrap:wrap;padding:3px;border:1px solid var(--line);border-radius:9px;background:var(--soft)}
+.tabs button{border-color:transparent;background:transparent;min-height:30px;padding:0 10px;font-weight:600}
+.tabs button:hover{background:var(--layer)}
+.tabs button[aria-selected=true]{border-color:var(--control);background:var(--layer)}
+.tab-name{max-width:18ch;overflow:hidden;text-overflow:ellipsis}
+.count{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;font-weight:500}
+.dot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--dot,#8b8075)}
+.search{display:flex;align-items:center;gap:8px;padding:0 10px;color:var(--muted);flex:none}
+.search:focus-within{outline:2px solid var(--focus);outline-offset:2px}
+.search input{width:190px;border:0;outline:0;background:transparent;color:var(--ink);height:32px}
+.table-wrap{flex:1;min-height:0;overflow:auto;border:1px solid var(--line);border-radius:9px;background:var(--layer);scrollbar-gutter:stable}
+table{width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed}
+th{position:sticky;top:0;z-index:1;padding:9px 8px;background:var(--soft);border-bottom:1px solid var(--line);font-size:12px;color:var(--muted);font-weight:600;text-align:left}
+th:nth-child(1){width:44px}th:nth-child(3){width:24%}th:nth-child(4){width:15%}th:nth-child(5){width:52px}
+td{height:56px;padding:5px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+th:first-child,td:first-child{text-align:center}
+tr:hover td{background:#faf8f5}
+tr.sel td{background:var(--selected)}
+.check{display:inline-grid;place-items:center;width:32px;height:32px;cursor:pointer}
+input[type=checkbox]{margin:0;width:15px;height:15px;accent-color:var(--accent);cursor:pointer}
+.file{display:flex;align-items:center;gap:10px;min-width:0}
+.row-action{width:34px;height:34px;min-height:34px;padding:0;display:grid;place-items:center;flex:none;border-color:transparent;background:var(--selected);color:var(--accent)}
+.row-action.video{background:var(--peach);color:var(--peach-ink)}
+.row-action>span{grid-area:1/1;display:grid;place-items:center}
+.row-action .act{visibility:hidden}
+.row-action:hover,.row-action:focus-visible{background:var(--accent)!important;color:var(--on-accent)!important}
+.row-action:is(:hover,:focus-visible) .kind{visibility:hidden}
+.row-action:is(:hover,:focus-visible) .act{visibility:visible}
+.copy{min-width:0;flex:1}
+.name{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.meta{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;color:var(--muted)}
+.meta .detail{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.meta .detail.err{color:var(--error)}
+.plabel{display:inline-flex;align-items:center;gap:5px;flex:none;max-width:16ch;padding:0 6px;border-radius:4px;background:var(--soft);font-size:11px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.plabel .dot{width:5px;height:5px}
+.state{display:inline-flex;align-items:center;gap:5px;padding:2px 7px;border-radius:5px;font-size:12px;font-weight:600;background:var(--soft);color:var(--muted)}
+.state .icon{width:13px;height:13px}
+.state.downloading{background:var(--selected);color:var(--accent)}
+.state.done{background:var(--ok-bg);color:var(--ok)}
+.state.failed{background:var(--error-bg);color:var(--error)}
+.state.paused{background:var(--peach);color:var(--peach-ink)}
+.bar{display:flex;align-items:center;gap:8px;margin-top:5px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.track{width:min(120px,70%);height:5px;border-radius:5px;background:var(--line);overflow:hidden}
+.fill{height:100%;background:var(--accent);transition:width .4s}
+.paused .fill,.fill.paused{background:#c98f74}
+.stats{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.stats strong{color:var(--ink);display:block}
+.more{width:32px;min-height:32px;padding:0}
+td:last-child{text-align:right}
+.empty td{height:auto;text-align:center;padding:48px 12px;color:var(--muted);border:0}
+.empty b{display:block;color:var(--ink);font-size:15px;margin-bottom:4px}
+.footer{min-height:18px}
+.selbar{display:flex;align-items:center;gap:8px;padding:7px 8px 7px 14px;border:1px solid var(--line);border-radius:9px;background:var(--layer)}
+.selbar .grow{flex:1;font-size:13px;font-weight:600}
+.notice{position:fixed;right:24px;bottom:62px;z-index:5;max-width:min(460px,calc(100% - 48px));display:flex;align-items:center;gap:12px;border:1px solid var(--control);border-radius:8px;background:var(--layer);padding:10px 12px 10px 14px;box-shadow:0 6px 18px rgb(0 0 0 / 10%)}
+.drop .table-wrap{outline:2px dashed var(--focus);outline-offset:-4px}
+.popup{position:fixed;z-index:6;display:grid;gap:2px;min-width:200px;padding:5px;border:1px solid var(--control);border-radius:8px;background:var(--layer);box-shadow:0 6px 18px rgb(0 0 0 / 12%)}
+.popup button{justify-content:flex-start;border-color:transparent;font-weight:500;min-height:32px}
+.popup hr{border:0;border-top:1px solid var(--line);margin:3px 2px}
+.popup .danger{color:var(--error)}
+dialog{background:var(--layer);color:var(--ink);border:1px solid var(--line);padding:0;width:min(480px,calc(100% - 32px));border-radius:12px;max-height:calc(100vh - 30px);overflow:auto}
+dialog::backdrop{background:var(--veil)}
+.dialog-head{padding:14px 16px 14px 20px;border-bottom:1px solid var(--line)}
+h2{font-size:19px;font-weight:650}
+.dialog-body{padding:18px 20px}
+.dialog-actions{justify-content:flex-end;padding:0 20px 18px}
+.square{width:34px;padding:0}
+textarea{width:100%;min-height:110px;resize:vertical;border:1px solid var(--control);border-radius:7px;padding:8px 10px;font:13px/1.45 Consolas,"Cascadia Mono",monospace;user-select:text}
+.drawer{position:fixed;inset:0 0 0 auto;margin:0;height:100vh;max-height:none;width:min(410px,100%);border-radius:12px 0 0 12px;border-right:0}
+.drawer[open]{animation:slide .18s ease-out}
+@keyframes slide{from{transform:translateX(36px);opacity:.6}to{transform:none;opacity:1}}
+.settings{display:grid;gap:18px;padding:16px 20px 24px}
+fieldset{margin:0;padding:8px 0 0;border:0;border-top:1px solid var(--line);display:grid;gap:8px;min-width:0}
+legend{padding:0 8px 0 0;font-size:12px;font-weight:700;color:var(--muted)}
+.setting{min-height:44px}
+.setting select{padding:0 8px;min-width:64px}
+.toggle{width:18px;height:18px}
+.card{position:relative;display:grid;gap:6px;padding:12px 12px 10px 14px;border-radius:8px;background:var(--soft)}
+.card.off{opacity:.65}
+.card h3{display:flex;align-items:center;gap:7px;font-size:13px;min-height:26px}
+.card h3 .pname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.card input.rename{font-weight:600;font-size:13px;border:1px solid var(--control);border-radius:6px;padding:2px 6px;width:100%;user-select:text}
+.edit{visibility:hidden;width:26px;min-height:26px;padding:0;border-color:transparent;background:transparent;color:var(--muted)}
+.card h3:hover .edit,.edit:focus-visible{visibility:visible}
+.close{position:absolute;top:-7px;right:-7px;width:22px;min-height:22px;padding:0;border-radius:50%;visibility:hidden;background:var(--layer);font-size:13px;line-height:1}
+.card:hover .close,.close:focus-visible{visibility:visible}
+.folder{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);min-width:0}
+.folder .path{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;border-radius:4px;padding:2px 0}
+.folder .path:hover{color:var(--ink);text-decoration:underline}
+.folder button{width:30px;min-height:28px;padding:0;border-color:transparent;background:transparent}
+.folder button:hover{background:var(--layer)}
+.addrow{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0;font-size:13px}
+.addrow button{min-height:30px}
+.tag{font-size:11px;font-weight:600;color:var(--muted)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <div class="heading">
+    <div><h1>Downloads</h1><p class="summary" id="summary"></p></div>
+    <div class="actions">
+      <button id="open-settings" title="Settings"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m10 3-.6 2.3-2 .9-2.1-.9-2 3.4L5 10.3v3.4l-1.7 1.6 2 3.4 2.1-.9 2 .9.6 2.3h4l.6-2.3 2-.9 2.1.9 2-3.4-1.7-1.6v-3.4l1.7-1.6-2-3.4-2.1.9-2-.9L14 3z"/><circle cx="12" cy="12" r="3"/></svg>Settings</button>
+      <button class="primary" id="open-add" title="Add links (Ctrl+N)"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Add link</button>
+    </div>
+  </div>
+  <div class="banner" id="banner" hidden><span id="banner-text"></span><button id="banner-action" class="primary"></button></div>
+  <div class="toolbar">
+    <div class="tabs" id="tabs" role="tablist" aria-label="Chrome profiles"></div>
+    <label class="search"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg><span class="sr">Search</span><input id="search" type="search" placeholder="Search downloads" autocomplete="off"></label>
+  </div>
+  <div class="table-wrap" id="table-wrap">
+    <table>
+      <thead><tr><th><label class="check"><input type="checkbox" id="select-all" aria-label="Select all"></label></th><th>File</th><th>Status</th><th>Speed / ETA</th><th><span class="sr">More</span></th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+  <div class="selbar" id="selbar" hidden>
+    <span class="grow" id="selcount"></span>
+    <button data-bulk="copy">Copy</button><button data-bulk="cut">Cut</button><button data-bulk="remove" title="Remove from the list. Files stay on disk.">Remove</button><button data-bulk="delete" title="Move files to the Recycle Bin">Delete</button><button class="ghost" id="clear-sel">Clear</button>
+  </div>
+  <div class="footer"><span id="footer-count"></span><span>Drop or paste links to add them · Ctrl+N</span></div>
+</div>
+<div class="notice" id="notice" role="status" hidden><span id="notice-text"></span><button id="notice-action" hidden>Show</button></div>
+<div class="popup" id="menu" hidden></div>
+
+<dialog id="add-dialog">
+  <form id="add-form" method="dialog">
+    <div class="dialog-head"><h2>Add links</h2><button type="button" class="square ghost" data-close aria-label="Close">×</button></div>
+    <div class="dialog-body"><textarea id="urls" placeholder="https://example.com/file.zip&#10;One link per line. Video pages work too." spellcheck="false"></textarea></div>
+    <div class="dialog-actions"><button type="button" data-close>Cancel</button><button type="submit" class="primary">Add to queue</button></div>
+  </form>
+</dialog>
+
+<dialog class="drawer" id="settings-dialog">
+  <div class="dialog-head"><h2>Settings</h2><button class="square ghost" data-close aria-label="Close settings">×</button></div>
+  <div class="settings">
+    <fieldset><legend>Downloads</legend>
+      <div class="setting"><span>Downloads at the same time<span class="hint" style="display:block">Up to 5.</span></span><select id="parallel"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></div>
+    </fieldset>
+    <fieldset><legend>Chrome profiles</legend>
+      <div id="cards" style="display:grid;gap:10px"></div>
+      <div id="addable"></div>
+    </fieldset>
+    <fieldset><legend>Windows</legend>
+      <label class="setting"><span>Start with Windows</span><input type="checkbox" class="toggle" id="startup"></label>
+      <label class="setting"><span>Notify when a download finishes</span><input type="checkbox" class="toggle" id="notify"></label>
+    </fieldset>
+    <fieldset><legend>App</legend>
+      <div class="setting"><span>Parcel <span id="version"></span><span class="hint" style="display:block" id="update-msg"></span></span><span class="actions"><button id="update-now" class="primary" hidden>Update now</button><button id="check-update">Check for updates</button></span></div>
+      <div class="setting"><span class="hint">Problems with a download? The log shows what happened.</span><button id="open-log">Open log</button></div>
+    </fieldset>
+  </div>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id);
+const send = (cmd, data = {}) => chrome.webview.postMessage(JSON.stringify({cmd, ...data}));
+const svg = (d, w = 1.65) => `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const ICON = {
+  file: svg('<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/>'),
+  video: svg('<rect x="3" y="6" width="18" height="12" rx="2"/><path d="m10 9.5 4.5 2.5-4.5 2.5z"/>'),
+  pause: svg('<path d="M9 6v12M15 6v12"/>', 2.2),
+  play: svg('<path d="M8 5.5v13l10.5-6.5z"/>', 1.9),
+  retry: svg('<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>', 1.9),
+  eye: svg('<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>', 1.8),
+  down: svg('<path d="M12 4v12m-5-5 5 5 5-5M5 20h14"/>'),
+  clock: svg('<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>'),
+  check: svg('<path d="m5 12.5 4.5 4.5L19 7.5"/>', 2),
+  alert: svg('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5M12 16.5v.01"/>', 1.9),
+  pausedState: svg('<path d="M9.5 7v10M14.5 7v10"/>', 2),
+  more: svg('<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>', 1.6),
+  folder: svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
+  pen: svg('<path d="m14.5 5.5 4 4L9 19H5v-4z"/><path d="m12.5 7.5 4 4"/><path d="M4 22h16"/>', 1.6)
+};
+const STATE = {downloading:['Downloading',ICON.down], queued:['Queued',ICON.clock], paused:['Paused',ICON.pausedState], failed:['Failed',ICON.alert], done:['Done',ICON.check]};
+const ACTION = {downloading:['Pause',ICON.pause], queued:['Start next',ICON.play], paused:['Resume',ICON.play], failed:['Retry',ICON.retry], done:['Show in folder',ICON.eye]};
+const COLORS = ['#3472ad','#9552a2','#2f7d5b','#b0611f','#a43c5c','#4a6b8c','#7a6a1f','#5b5bb0'];
+let state = {jobs:[], tabs:[], profiles:[], addable:[]};
+let tab = 'all', query = '';
+const selected = new Set();
+const rows = new Map();
+let lastIndex = -1;
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function color(dir){
+  if (dir === 'parcel') return '#af581e';
+  if (!dir) return '#8b8075';
+  const i = state.tabs.findIndex(t => t.dir === dir);
+  return COLORS[(i < 0 ? 0 : i) % COLORS.length];
+}
+function visibleJobs(){
+  const q = query.toLowerCase();
+  return state.jobs.filter(j => (tab === 'all' || j.profile === tab) && (!q || j.name.toLowerCase().includes(q)));
+}
+function renderTabs(){
+  const list = [{dir:'all', name:'All'}, ...state.tabs.filter(t => t.dir === tab || state.jobs.some(j => j.profile === t.dir))];
+  if (!list.some(t => t.dir === tab)) tab = 'all';
+  $('tabs').replaceChildren(...list.map(t => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.setAttribute('role','tab'); b.setAttribute('aria-selected', t.dir === tab);
+    const n = t.dir === 'all' ? state.jobs.length : state.jobs.filter(j => j.profile === t.dir).length;
+    b.innerHTML = `${t.dir === 'all' ? '' : `<span class="dot" style="--dot:${color(t.dir)}"></span>`}<span class="tab-name">${esc(t.name)}</span><span class="count">${n}</span>`;
+    b.title = t.name;
+    b.onclick = () => { tab = t.dir; render(); };
+    return b;
+  }));
+}
+function summary(){
+  const c = s => state.jobs.filter(j => j.status === s).length;
+  const parts = [['downloading',c('downloading')],['queued',c('queued')],['paused',c('paused')],['failed',c('failed')]].filter(p => p[1]).map(p => p[1] + ' ' + p[0]);
+  $('summary').textContent = parts.join(' · ');
+}
+function rowFor(job){
+  let tr = rows.get(job.id);
+  if (!tr){
+    tr = document.createElement('tr');
+    tr.innerHTML = `<td><label class="check"><input type="checkbox"></label></td>
+      <td><div class="file"><button class="row-action"><span class="kind"></span><span class="act"></span></button><div class="copy"><span class="name"></span><div class="meta"><span class="detail"></span><span class="plabel"><span class="dot"></span><span class="pn"></span></span></div></div></div></td>
+      <td><span class="state"></span><div class="bar"><div class="track"><div class="fill"></div></div><span class="pct"></span></div></td>
+      <td class="stats"><strong class="speed"></strong><span class="eta"></span></td>
+      <td><button class="more ghost" title="More">${ICON.more}</button></td>`;
+    tr.querySelector('input').onclick = e => { e.stopPropagation(); toggle(job.id, e.shiftKey, true); };
+    tr.querySelector('.row-action').onclick = e => { e.stopPropagation(); send('primary', {id:job.id}); };
+    tr.querySelector('.more').onclick = e => { e.stopPropagation(); openMenu(job.id, e.currentTarget); };
+    tr.onclick = e => { if (e.target.closest('button,label')) return; toggle(job.id, e.shiftKey, e.ctrlKey); };
+    tr.ondblclick = e => { if (!e.target.closest('button,label')) send('open', {id:job.id}); };
+    tr.oncontextmenu = e => { e.preventDefault(); openMenu(job.id, null, e.clientX, e.clientY); };
+    rows.set(job.id, tr);
+  }
+  const [label, icon] = STATE[job.status];
+  const [actLabel, actIcon] = ACTION[job.status];
+  const key = [job.name, job.status, job.detail, job.pct, job.speed, job.eta, job.profileName, tab, selected.has(job.id), job.video].join('|');
+  if (tr.dataset.key === key) return tr;
+  tr.dataset.key = key;
+  tr.className = selected.has(job.id) ? 'sel' : '';
+  tr.querySelector('input').checked = selected.has(job.id);
+  const act = tr.querySelector('.row-action');
+  act.className = 'row-action' + (job.video ? ' video' : '');
+  act.title = actLabel; act.setAttribute('aria-label', actLabel + ' ' + job.name);
+  act.querySelector('.kind').innerHTML = job.video ? ICON.video : ICON.file;
+  act.querySelector('.act').innerHTML = actIcon;
+  tr.querySelector('.name').textContent = job.name; tr.querySelector('.name').title = job.name;
+  const detail = tr.querySelector('.detail');
+  detail.textContent = job.detail; detail.title = job.detail; detail.className = 'detail' + (job.status === 'failed' ? ' err' : '');
+  const pl = tr.querySelector('.plabel');
+  pl.hidden = tab !== 'all';
+  pl.querySelector('.dot').style.setProperty('--dot', color(job.profile));
+  pl.querySelector('.pn').textContent = job.profileName; pl.title = job.profileName;
+  const st = tr.querySelector('.state');
+  st.className = 'state ' + job.status; st.innerHTML = icon + label;
+  const bar = tr.querySelector('.bar');
+  bar.hidden = !(job.status === 'downloading' || job.status === 'paused') || job.pct < 0;
+  bar.querySelector('.fill').style.width = Math.max(0, job.pct) + '%';
+  bar.querySelector('.fill').className = 'fill' + (job.status === 'paused' ? ' paused' : '');
+  bar.querySelector('.pct').textContent = job.pct >= 0 ? Math.floor(job.pct) + '%' : '';
+  tr.querySelector('.speed').textContent = job.speed || (job.status === 'downloading' ? '' : '—');
+  tr.querySelector('.eta').textContent = job.eta;
+  return tr;
+}
+function render(){
+  renderTabs(); summary();
+  const list = visibleJobs();
+  const ids = new Set(state.jobs.map(j => j.id));
+  for (const id of [...rows.keys()]) if (!ids.has(id)) { rows.get(id).remove(); rows.delete(id); }
+  for (const id of [...selected]) if (!ids.has(id)) selected.delete(id);
+  const body = $('rows');
+  const wanted = list.map(rowFor);
+  if (!wanted.length){
+    const many = state.jobs.length > 0;
+    body.innerHTML = `<tr class="empty"><td colspan="5"><b>${many ? 'Nothing here' : 'No downloads yet'}</b>${many ? 'Try another profile tab or search.' : 'Use the Download button on a video in Chrome, or paste a link with Ctrl+V.'}</td></tr>`;
+  } else {
+    if (body.querySelector('.empty')) body.replaceChildren();
+    wanted.forEach((tr, i) => { if (body.children[i] !== tr) body.insertBefore(tr, body.children[i] || null); });
+    while (body.children.length > wanted.length) body.lastChild.remove();
+  }
+  const vis = list.filter(j => selected.has(j.id)).length;
+  $('select-all').checked = list.length > 0 && vis === list.length;
+  $('select-all').indeterminate = vis > 0 && vis < list.length;
+  $('selbar').hidden = selected.size === 0;
+  $('selcount').textContent = selected.size + ' selected';
+  $('footer-count').textContent = list.length + (list.length === 1 ? ' item' : ' items');
+  renderBanner(); renderSettings();
+}
+function toggle(id, range, additive){
+  const list = visibleJobs().map(j => j.id);
+  const i = list.indexOf(id);
+  if (range && lastIndex >= 0){ const [a,b] = [Math.min(lastIndex,i), Math.max(lastIndex,i)]; for (let k = a; k <= b; k++) selected.add(list[k]); }
+  else if (additive){ selected.has(id) ? selected.delete(id) : selected.add(id); lastIndex = i; }
+  else { const only = selected.size === 1 && selected.has(id); selected.clear(); if (!only) selected.add(id); lastIndex = i; }
+  render();
+}
+function renderBanner(){
+  const b = $('banner');
+  b.hidden = !state.banner;
+  if (!state.banner) return;
+  b.className = 'banner ' + (state.bannerKind || '');
+  $('banner-text').textContent = state.banner;
+  const action = $('banner-action');
+  action.hidden = state.bannerKind === 'helpers';
+  action.textContent = state.bannerKind === 'update' ? 'Update now' : 'Open Settings';
+  action.onclick = () => state.bannerKind === 'update' ? send('updateNow') : openSettings();
+}
+let editing = null;
+function renderSettings(){
+  if (!$('settings-dialog').open) return;
+  const s = state.settings || {};
+  $('parallel').value = String(s.parallel || 3);
+  $('startup').checked = !!s.startup;
+  $('notify').checked = !!s.notify;
+  $('version').textContent = state.version || '';
+  $('update-msg').textContent = state.updateMessage || '';
+  $('update-now').hidden = !state.offered || state.applying;
+  if (editing) return;
+  const cards = state.profiles.map(p => {
+    const d = document.createElement('div');
+    d.className = 'card' + (p.off ? ' off' : '');
+    d.innerHTML = `${p.off ? '' : `<button class="close" title="Turn off Parcel for this profile" aria-label="Turn off ${esc(p.name)}">×</button>`}
+      <h3><span class="dot" style="--dot:${color(p.dir)}"></span><span class="pname">${esc(p.name)}</span>${state.profiles.filter(x => x.name === p.name).length > 1 ? `<span class="hint">${esc(p.dir)}</span>` : ''}<button class="edit" title="Rename">${ICON.pen}</button>
+      ${p.off ? '<span style="flex:1"></span><span class="tag">Off</span>' : !p.installed ? '<span style="flex:1"></span><span class="tag">Extension not loaded</span>' : ''}</h3>
+      <div class="folder"><span class="path" title="Change folder">${esc(p.folder)}</span><button title="Open folder" aria-label="Open folder">${ICON.folder}</button></div>
+      ${p.off ? '<div><button class="turn-on">Turn on</button></div>' : ''}`;
+    d.querySelector('.close')?.addEventListener('click', () => send('profileOff', {dir:p.dir}));
+    d.querySelector('.turn-on')?.addEventListener('click', () => send('profileOn', {dir:p.dir}));
+    d.querySelector('.path').onclick = () => send('chooseFolder', {dir:p.dir});
+    d.querySelector('.folder button').onclick = () => send('openFolder', {dir:p.dir});
+    d.querySelector('.edit').onclick = () => rename(d, p);
+    return d;
+  });
+  const manual = document.createElement('div');
+  manual.className = 'card';
+  manual.innerHTML = `<h3><span class="dot" style="--dot:${color('parcel')}"></span><span class="pname">Added in Parcel</span></h3><div class="folder"><span class="path" title="Change folder">${esc(state.manualFolder)}</span><button title="Open folder" aria-label="Open folder">${ICON.folder}</button></div>`;
+  manual.querySelector('.path').onclick = () => send('chooseFolder', {dir:'parcel'});
+  manual.querySelector('.folder button').onclick = () => send('openFolder', {dir:'parcel'});
+  $('cards').replaceChildren(...cards, manual);
+  const add = $('addable');
+  if (!state.addable.length){ add.replaceChildren(); return; }
+  add.innerHTML = '<div class="hint" style="margin:6px 0 2px">Add Parcel to another Chrome profile</div>';
+  for (const p of state.addable){
+    const r = document.createElement('div');
+    r.className = 'addrow';
+    const twin = state.addable.filter(x => x.name === p.name).length + state.profiles.filter(x => x.chromeName === p.name).length > 1;
+    r.innerHTML = `<span>${esc(p.name)}${twin ? ` <span class="hint">(${esc(p.dir)})</span>` : ''}</span><button>Add</button>`;
+    r.querySelector('button').onclick = () => send('profileAdd', {dir:p.dir});
+    add.append(r);
+  }
+}
+function rename(card, p){
+  editing = p.dir;
+  const h = card.querySelector('h3');
+  const input = document.createElement('input');
+  input.className = 'rename'; input.value = p.name; input.maxLength = 40;
+  h.querySelector('.pname').replaceWith(input);
+  h.querySelector('.edit').remove();
+  input.focus(); input.select();
+  const done = save => { if (!editing) return; editing = null; if (save) send('rename', {dir:p.dir, name:input.value}); renderSettings(); };
+  input.onkeydown = e => { if (e.key === 'Enter') done(true); if (e.key === 'Escape'){ e.stopPropagation(); e.preventDefault(); done(false); } };
+  input.onblur = () => done(true);
+}
+function openSettings(){ const d = $('settings-dialog'); if (!d.open) d.showModal(); renderSettings(); }
+function openAdd(text = ''){ $('urls').value = text; $('add-dialog').showModal(); $('urls').focus(); }
+function closeMenu(){ $('menu').hidden = true; }
+function openMenu(id, anchor, x, y){
+  const job = state.jobs.find(j => j.id === id);
+  if (!job) return;
+  const group = selected.has(id) && selected.size > 1 ? [...selected] : [id];
+  const items = [];
+  const add = (text, fn, cls) => items.push([text, fn, cls]);
+  if (group.length === 1){
+    if (job.canOpen){ add('Open', () => send('open', {id})); add('Show in folder', () => send('show', {id})); }
+    if (job.status === 'downloading') add('Pause', () => send('pause', {id}));
+    if (job.status === 'paused' || job.status === 'failed') add(job.status === 'failed' ? 'Retry' : 'Resume', () => send('resume', {id}));
+    if (job.status === 'failed' && job.error) add('Show error', () => notice(job.error));
+    items.push(null);
+    if (job.canOpen) add('Copy file', () => send('copy', {ids:group}));
+    add('Copy download address', () => send('copyAddress', {id}));
+    if (job.hasPage) add('Open source page', () => send('openPage', {id}));
+  } else {
+    add('Copy files', () => send('copy', {ids:group}));
+    add('Pause', () => send('pause', {ids:group}));
+    add('Resume', () => send('resume', {ids:group}));
+  }
+  items.push(null);
+  add('Remove from list', () => send('remove', {ids:group}));
+  add(job.status === 'downloading' && group.length === 1 ? 'Cancel and delete' : 'Delete', () => send('delete', {ids:group}), 'danger');
+  const m = $('menu');
+  m.replaceChildren(...items.map(it => {
+    if (!it) return document.createElement('hr');
+    const b = document.createElement('button');
+    b.textContent = it[0]; if (it[2]) b.className = it[2];
+    b.onclick = () => { closeMenu(); it[1](); };
+    return b;
+  }));
+  m.hidden = false;
+  const r = anchor ? anchor.getBoundingClientRect() : {right:x, bottom:y, top:y};
+  const w = m.offsetWidth, h = m.offsetHeight;
+  m.style.left = Math.max(8, Math.min(innerWidth - w - 8, (anchor ? r.right - w : x))) + 'px';
+  m.style.top = (r.bottom + h + 8 > innerHeight ? Math.max(8, r.top - h - 4) : r.bottom + 4) + 'px';
+  m.querySelector('button')?.focus();
+}
+let noticeTimer;
+function notice(text, path){
+  $('notice-text').textContent = text;
+  $('notice-action').hidden = !path;
+  $('notice').hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => $('notice').hidden = true, path ? 7000 : 4500);
+}
+$('notice-action').onclick = () => { const j = state.jobs.find(x => x.canOpen && x.name && $('notice-text').textContent.includes(x.name)); if (j) send('show', {id:j.id}); $('notice').hidden = true; };
+chrome.webview.addEventListener('message', e => {
+  const m = JSON.parse(e.data);
+  if (m.type === 'state'){ state = m; render(); }
+  else if (m.type === 'notice') notice(m.text, m.path);
+  else if (m.type === 'openSettings') openSettings();
+});
+$('open-settings').onclick = openSettings;
+$('open-add').onclick = () => openAdd();
+$('search').oninput = e => { query = e.target.value; render(); };
+$('select-all').onclick = e => { const list = visibleJobs(); if (e.target.checked) list.forEach(j => selected.add(j.id)); else list.forEach(j => selected.delete(j.id)); render(); };
+$('clear-sel').onclick = () => { selected.clear(); render(); };
+document.querySelectorAll('[data-bulk]').forEach(b => b.onclick = () => { send(b.dataset.bulk, {ids:[...selected]}); if (b.dataset.bulk !== 'copy' && b.dataset.bulk !== 'cut') selected.clear(); render(); });
+document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => b.closest('dialog').close());
+document.querySelectorAll('dialog').forEach(d => d.addEventListener('click', e => { if (e.target === d) d.close(); }));
+$('add-form').onsubmit = () => { const t = $('urls').value.trim(); if (t) send('add', {text:t}); };
+$('parallel').onchange = e => send('parallel', {value:e.target.value});
+$('startup').onchange = e => send('startup', {value:e.target.checked ? 'True' : 'False'});
+$('notify').onchange = e => send('notify', {value:e.target.checked ? 'True' : 'False'});
+$('check-update').onclick = () => send('checkUpdate');
+$('update-now').onclick = () => send('updateNow');
+$('open-log').onclick = () => send('openLog');
+document.addEventListener('click', e => { if (!e.target.closest('#menu') && !e.target.closest('.more')) closeMenu(); });
+const typing = () => /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) || document.querySelector('dialog[open]');
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape'){ if (!$('menu').hidden){ closeMenu(); return; } if (!document.querySelector('dialog[open]') && selected.size){ selected.clear(); render(); } return; }
+  if (e.ctrlKey && e.key.toLowerCase() === 'n'){ e.preventDefault(); openAdd(); return; }
+  if (e.ctrlKey && e.key.toLowerCase() === 'f'){ e.preventDefault(); $('search').focus(); return; }
+  if (typing()) return;
+  if (e.ctrlKey && e.key.toLowerCase() === 'a'){ e.preventDefault(); visibleJobs().forEach(j => selected.add(j.id)); render(); }
+  else if (e.key === 'Delete' && selected.size){ send('delete', {ids:[...selected]}); selected.clear(); render(); }
+  else if (e.ctrlKey && (e.key.toLowerCase() === 'c' || e.key.toLowerCase() === 'x') && selected.size) send(e.key.toLowerCase() === 'c' ? 'copy' : 'cut', {ids:[...selected]});
+  else if (e.key === 'Enter' && selected.size === 1) send('open', {id:[...selected][0]});
+});
+document.addEventListener('paste', e => {
+  if (typing()) return;
+  const text = e.clipboardData.getData('text');
+  if (/https?:\/\//i.test(text)){ e.preventDefault(); send('add', {text}); }
+});
+const app = $('app');
+document.addEventListener('dragover', e => { e.preventDefault(); app.classList.add('drop'); });
+document.addEventListener('dragleave', e => { if (!e.relatedTarget) app.classList.remove('drop'); });
+document.addEventListener('drop', e => {
+  e.preventDefault(); app.classList.remove('drop');
+  const text = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text');
+  if (text) send('add', {text: text.split(/\r?\n/).filter(l => !l.startsWith('#')).join('\n')});
+});
+document.addEventListener('contextmenu', e => { if (!e.target.closest('tr')) e.preventDefault(); });
+send('ready');
+</script>
+</body>
+</html>

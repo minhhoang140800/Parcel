@@ -1,0 +1,238 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+// Hosts the HTML interface in WebView2. Everything ships inside Parcel.exe, so the one-file updater keeps working.
+sealed class WebBridge {
+    public const string SdkVersion = "1.0.3537.50";
+    public readonly WebView2 View = new WebView2();
+    readonly Action<string> receive;
+    readonly Action<Exception> failed;
+    public bool Ready;
+    public WebBridge(string html,string userData,Action<string> receive,Action ready,Action<Exception> failed){
+        this.receive=receive;this.failed=failed;
+        View.Dock=DockStyle.Fill;
+        View.DefaultBackgroundColor=Color.FromArgb(255,252,249);
+        Start(html,userData,ready);
+    }
+    async void Start(string html,string userData,Action ready){
+        try {
+            var env=await CoreWebView2Environment.CreateAsync(null,userData);
+            await View.EnsureCoreWebView2Async(env);
+            var core=View.CoreWebView2;
+            core.Settings.AreDefaultContextMenusEnabled=false;
+            core.Settings.IsStatusBarEnabled=false;
+            core.Settings.IsZoomControlEnabled=false;
+            core.Settings.AreBrowserAcceleratorKeysEnabled=false;
+            core.Settings.AreDevToolsEnabled=Environment.GetEnvironmentVariable("PARCEL_DEVTOOLS")=="1";
+            core.WebMessageReceived+=(s,e)=>{try{receive(e.TryGetWebMessageAsString());}catch(Exception x){failed(x);}};
+            // Dropped files or links must never navigate away from the interface.
+            core.NavigationStarting+=(s,e)=>{if(!e.Uri.StartsWith("data:",StringComparison.Ordinal)&&!e.Uri.StartsWith("about:",StringComparison.Ordinal))e.Cancel=true;};
+            core.NewWindowRequested+=(s,e)=>e.Handled=true;
+            core.NavigationCompleted+=(s,e)=>{Ready=true;ready();};
+            core.NavigateToString(html);
+        } catch(Exception e){failed(e);}
+    }
+    // Kept in its own method so the WebView2 assembly is only loaded after Parcel registered where to find it.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    public static void UseLoader(string folder){CoreWebView2Environment.SetLoaderDllFolderPath(folder);}
+    public void Post(string json){if(Ready)View.CoreWebView2.PostWebMessageAsString(json);}
+}
+
+sealed partial class Parcel {
+    static readonly string WebLib=Path.Combine(Data,"webview2",WebBridge.SdkVersion);
+    // WebView2 SDK files are embedded resources. They are unpacked next to the user data and loaded from there.
+    static void PrepareWebView(){
+        Directory.CreateDirectory(WebLib);
+        foreach(var name in new[]{"Microsoft.Web.WebView2.Core.dll","Microsoft.Web.WebView2.WinForms.dll","WebView2Loader.dll"}){
+            string target=Path.Combine(WebLib,name);
+            using(var stream=typeof(Parcel).Assembly.GetManifestResourceStream(name)){
+                if(stream==null)throw new IOException("Missing "+name);
+                if(File.Exists(target)&&new FileInfo(target).Length==stream.Length)continue;
+                using(var file=File.Create(target+".part"))stream.CopyTo(file);
+            }
+            if(File.Exists(target))File.Delete(target);
+            File.Move(target+".part",target);
+        }
+        AppDomain.CurrentDomain.AssemblyResolve+=(s,e)=>{
+            var name=new AssemblyName(e.Name).Name+".dll";
+            var path=Path.Combine(WebLib,name);
+            return File.Exists(path)?Assembly.LoadFrom(path):null;
+        };
+        WebBridge.UseLoader(WebLib);
+    }
+    static string ReadResource(string name){
+        using(var stream=typeof(Parcel).Assembly.GetManifestResourceStream(name))
+        using(var reader=new StreamReader(stream))return reader.ReadToEnd();
+    }
+
+    WebBridge web;
+    bool dirty=true;
+    string updateMessage;
+    readonly HashSet<string> selected=new HashSet<string>();
+
+    void BuildSurface(){
+        Size=new Size(1000,660);MinimumSize=new Size(760,480);
+        BackColor=Color.FromArgb(255,252,249);
+        web=new WebBridge(ReadResource("ui.html"),Path.Combine(Data,"webview2-data"),OnWebMessage,()=>{dirty=true;PushState();},
+            e=>{Log("UI",e.ToString());if(!web.Ready)ShowWebError(e);});
+        Controls.Add(web.View);
+    }
+    void ShowWebError(Exception e){
+        var label=new Label{Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,Font=new Font("Segoe UI",11),
+            Text="Parcel needs Microsoft Edge WebView2 Runtime to show its window.\nInstall it from https://go.microsoft.com/fwlink/p/?LinkId=2124703 and reopen Parcel.\n\n"+e.Message};
+        Controls.Add(label);label.BringToFront();
+    }
+
+    // Engine hooks: any change marks the view dirty; the timer pushes at most two updates per second.
+    void Draw(){dirty=true;}
+    void UpdateProgress(Job job){dirty=true;}
+    void UpdateGuide(){dirty=true;}
+    void ShowUpdate(string message,string tag){updateMessage=message;if(tag!=null)offeredTag=tag;dirty=true;}
+    void ShowToast(string text){ShowToast(text,null);}
+    void ShowToast(string text,string path){
+        if(web!=null)web.Post(Json.Serialize(new {type="notice",text,path}));
+    }
+    void OpenSettingsPanel(){if(web!=null)web.Post(Json.Serialize(new {type="openSettings"}));}
+
+    static string StatusKey(Job j){
+        switch(j.Status){
+            case "Downloading":return "downloading";
+            case "Queued":return "queued";
+            case "Paused":return "paused";
+            case "Failed":return "failed";
+            default:return "done";
+        }
+    }
+    string ProfileName(string dir){
+        if(dir==ManualProfile)return "Added in Parcel";
+        if(String.IsNullOrEmpty(dir))return "Chrome";
+        ProfilePref p;
+        if(prefs.Profiles!=null&&prefs.Profiles.TryGetValue(dir,out p)&&!String.IsNullOrWhiteSpace(p.Name))return p.Name;
+        var found=profiles.FirstOrDefault(x=>x.Dir==dir);
+        return found!=null?found.ChromeName:dir;
+    }
+    object JobView(Job j){
+        Run r;
+        active.TryGetValue(j.Id,out r);
+        long rate=r==null?0:(j.Video?System.Threading.Interlocked.Read(ref r.Speed):r.Rate);
+        long eta=r==null?-1:(j.Video?System.Threading.Interlocked.Read(ref r.Eta):(rate>0&&j.Total>j.Bytes?(j.Total-j.Bytes)/rate:-1));
+        string detail;
+        if(j.Status=="Complete")detail=SizeOf(j.Bytes)+(j.ElapsedSeconds>0?" · "+Duration(j.ElapsedSeconds):"");
+        else if(j.Status=="Failed")detail=j.Error??"Download failed";
+        else if(j.Bytes>0)detail=SizeOf(j.Bytes)+(j.Total>0?" / "+SizeOf(j.Total):"");
+        else if(j.Status=="Downloading")detail=j.Video&&helperBusy?"Waiting for video helpers":j.Video?"Finding video":"Connecting";
+        else detail=j.Total>0?SizeOf(j.Total):"";
+        return new {
+            id=j.Id,name=j.Name,status=StatusKey(j),video=j.Video||j.Name.EndsWith(".mp4",StringComparison.OrdinalIgnoreCase)||j.Name.EndsWith(".webm",StringComparison.OrdinalIgnoreCase)||j.Name.EndsWith(".mkv",StringComparison.OrdinalIgnoreCase),
+            detail,pct=j.Total>0?Math.Min(100,j.Bytes*100.0/j.Total):-1,
+            speed=rate>0?SizeOf(rate)+"/s":"",eta=eta>=0?Duration(eta)+" left":"",
+            profile=String.IsNullOrEmpty(j.Profile)?"":j.Profile,profileName=ProfileName(j.Profile),
+            error=j.Error,hasPage=HttpUrl(j.Page),canOpen=j.Status=="Complete"&&File.Exists(j.Path)
+        };
+    }
+    void PushState(){
+        if(web==null||!web.Ready||!dirty)return;
+        dirty=false;
+        var used=jobs.Select(j=>j.Profile??"").Distinct().ToList();
+        var cards=profiles.Where(p=>p.Installed||used.Contains(p.Dir)).Select(p=>{
+            var pref=prefs.Profiles!=null&&prefs.Profiles.ContainsKey(p.Dir)?prefs.Profiles[p.Dir]:null;
+            return new {dir=p.Dir,name=ProfileName(p.Dir),chromeName=p.ChromeName,installed=p.Installed,off=pref!=null&&pref.Off,folder=ProfileFolder(p.Dir)};
+        }).ToList();
+        var others=profiles.Where(p=>!p.Installed&&!used.Contains(p.Dir)).Select(p=>new {dir=p.Dir,name=p.ChromeName}).ToList();
+        var tabs=new List<object>();
+        foreach(var c in cards)tabs.Add(new {dir=c.dir,name=c.name});
+        foreach(var dir in used.Where(d=>d!=ManualProfile&&!cards.Any(c=>c.dir==d)))tabs.Add(new {dir,name=ProfileName(dir)});
+        if(used.Contains(ManualProfile))tabs.Add(new {dir=ManualProfile,name=ProfileName(ManualProfile)});
+        string banner=null,bannerKind=null;
+        if(offeredTag!=null&&!applyingUpdate){bannerKind="update";banner="Parcel "+offeredTag.Substring(1)+" is available. It installs in a few seconds and reopens by itself.";}
+        else if(helperBusy){bannerKind="helpers";banner=(helperStatus??"Preparing video helpers")+" · one-time download of yt-dlp, Deno and FFmpeg";}
+        else if(!extensionLoaded&&profiles.Count>0){bannerKind="setup";banner="Connect Parcel to Chrome: open Settings and press Add next to a Chrome profile.";}
+        string startup=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"Parcel.lnk");
+        web.Post(Json.Serialize(new {
+            type="state",version=CurrentVersion().ToString(3),
+            jobs=jobs.Select(JobView).ToArray(),
+            tabs,profiles=cards,addable=others,manualFolder=ProfileFolder(ManualProfile),
+            banner,bannerKind,updateMessage,offered=offeredTag,applying=applyingUpdate,
+            settings=new {parallel=Parallel(),startup=File.Exists(startup),notify=!prefs.Quiet}
+        }));
+    }
+
+    Job[] Find(Dictionary<string,object> m){
+        var ids=new HashSet<string>();
+        object list;
+        if(m.TryGetValue("ids",out list)&&list is System.Collections.IEnumerable)foreach(var o in (System.Collections.IEnumerable)list)ids.Add(Convert.ToString(o));
+        var one=Value(m,"id");if(one.Length>0)ids.Add(one);
+        return jobs.Where(j=>ids.Contains(j.Id)).ToArray();
+    }
+    void OnWebMessage(string text){
+        var m=Json.Deserialize<Dictionary<string,object>>(text);
+        var group=Find(m);
+        var job=group.FirstOrDefault();
+        string dir=Value(m,"dir");
+        switch(Value(m,"cmd")){
+            case "ready":dirty=true;PushState();break;
+            case "primary":
+                if(job==null)break;
+                if(IsActive(job))PauseJob(job);
+                else if(job.Status=="Queued"){jobs.Remove(job);jobs.Insert(0,job);Save();Draw();}
+                else if(job.Status=="Paused"||job.Status=="Failed")ResumeJob(job);
+                else OpenLocation(job.Path);
+                break;
+            case "open":if(job!=null)OpenJob(job);break;
+            case "show":if(job!=null)OpenLocation(job.Path);break;
+            case "pause":foreach(var j in group)PauseJob(j);break;
+            case "resume":foreach(var j in group)ResumeJob(j);break;
+            case "remove":RemoveJobs(group);break;
+            case "delete":DeleteJobs(group);break;
+            case "copy":ClipboardJobs(group,false);ShowToast(group.Length==1?"Copied. Paste it in File Explorer.":group.Length+" files copied. Paste them in File Explorer.");break;
+            case "cut":ClipboardJobs(group,true);break;
+            case "copyAddress":if(job!=null)Clipboard.SetText(job.Url);break;
+            case "openPage":if(job!=null&&HttpUrl(job.Page))System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(job.Page){UseShellExecute=true});break;
+            case "add":{
+                int n=AddText(Value(m,"text"),false);
+                ShowToast(n>0?"Added "+n+(n==1?" download":" downloads"):"Paste or drop an HTTP or HTTPS link.");
+                break;
+            }
+            case "parallel":{int v;if(Int32.TryParse(Value(m,"value"),out v)){prefs.Parallel=Math.Max(1,Math.Min(5,v));SavePrefs();Draw();}break;}
+            case "startup":SetStartup(Value(m,"value")=="True");Draw();break;
+            case "notify":prefs.Quiet=Value(m,"value")!="True";SavePrefs();Draw();break;
+            case "rename":{var name=Value(m,"name").Trim();PrefFor(dir).Name=name.Length==0?null:name.Substring(0,Math.Min(40,name.Length));SavePrefs();Draw();break;}
+            case "profileOff":PrefFor(dir).Off=true;SavePrefs();Draw();ShowToast(ProfileName(dir)+": Parcel is turned off for this profile.");break;
+            case "profileOn":PrefFor(dir).Off=false;SavePrefs();Draw();break;
+            case "profileAdd":AddProfile(dir);break;
+            case "chooseFolder":ChooseFolder(dir);break;
+            case "openFolder":{var folder=ProfileFolder(dir);Directory.CreateDirectory(folder);System.Diagnostics.Process.Start("explorer.exe",Arg(folder));break;}
+            case "checkUpdate":CheckUpdate(false);break;
+            case "updateNow":if(offeredTag!=null)ApplyUpdate(offeredTag);break;
+            case "openLog":OpenLog();break;
+        }
+    }
+    void ChooseFolder(string dir){
+        using(var pick=new FolderBrowserDialog{Description="Downloads from "+ProfileName(dir)+" are saved here.",SelectedPath=ProfileFolder(dir)}){
+            if(pick.ShowDialog(this)!=DialogResult.OK)return;
+            PrefFor(dir).Folder=pick.SelectedPath;SavePrefs();Draw();
+        }
+    }
+    void SetStartup(bool on){
+        string startup=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"Parcel.lnk");
+        try {
+            if(on){
+                Type type=Type.GetTypeFromProgID("WScript.Shell");
+                object shell=Activator.CreateInstance(type);
+                var flags=BindingFlags.InvokeMethod;
+                object link=type.InvokeMember("CreateShortcut",flags,null,shell,new object[]{startup});
+                var lt=link.GetType();
+                lt.InvokeMember("TargetPath",BindingFlags.SetProperty,null,link,new object[]{Application.ExecutablePath});
+                lt.InvokeMember("Arguments",BindingFlags.SetProperty,null,link,new object[]{"--tray"});
+                lt.InvokeMember("Save",flags,null,link,null);
+            } else if(File.Exists(startup))File.Delete(startup);
+        } catch(Exception err){ShowToast(err.Message);}
+    }
+}

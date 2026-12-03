@@ -5,8 +5,17 @@ const youtube = value => {
   catch { return false; }
 };
 
+// A random ID stored in this profile's extension storage lets Parcel tell which Chrome profile sent a download.
+async function instanceId() {
+  const {instance} = await chrome.storage.local.get('instance');
+  if (instance) return instance;
+  const created = crypto.randomUUID().replace(/-/g, '');
+  await chrome.storage.local.set({instance: created});
+  return created;
+}
 async function native(message) {
-  const reply = await chrome.runtime.sendNativeMessage(host, message);
+  const reply = await chrome.runtime.sendNativeMessage(host, {...message, instance: await instanceId()});
+  if (message.op === 'ping' && reply) await chrome.storage.session.set({off: reply.off === true, offCheckedAt: Date.now()});
   if (!reply?.ok) throw new Error(reply?.error || 'Parcel did not respond.');
   return reply;
 }
@@ -174,6 +183,7 @@ chrome.tabs.onUpdated.addListener((id, change) => {
 
 chrome.downloads.onCreated.addListener(async item => {
   const {capture = false} = await chrome.storage.local.get('capture');
+  if ((await chrome.storage.session.get('off')).off) return;
   const url = item.finalUrl || item.url;
   if (!capture || !http(url) || item.incognito || item.state !== 'in_progress') return;
   const seen = attachments.get(url) || attachments.get(item.url);
@@ -249,7 +259,8 @@ async function checkAppVersion() {
   if (Date.now() - versionCheckedAt < 10 * 60 * 1000) return;
   await chrome.storage.session.set({versionCheckedAt: Date.now()});
   try {
-    const reply = await chrome.runtime.sendNativeMessage(host, {op: 'ping'});
+    const reply = await chrome.runtime.sendNativeMessage(host, {op: 'ping', instance: await instanceId()});
+    await chrome.storage.session.set({off: reply?.off === true, offCheckedAt: Date.now()});
     const app = reply?.version, mine = chrome.runtime.getManifest().version;
     if (!app || !newer(app, mine)) return;
     const {reloadedFor} = await chrome.storage.local.get('reloadedFor');
@@ -290,6 +301,12 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   if (sender.id !== chrome.runtime.id || sender.tab?.incognito) return;
   (async () => {
     if (msg.op === 'ping' || msg.op === 'show' || (msg.op === 'update' && !sender.tab)) return native({op:msg.op});
+    // Content scripts ask whether Parcel is turned off for this profile before showing the player button.
+    if (msg.op === 'state') {
+      const {off = false, offCheckedAt = 0} = await chrome.storage.session.get(['off', 'offCheckedAt']);
+      if (Date.now() - offCheckedAt > 60000) native({op:'ping'}).catch(() => {});
+      return {ok:true, off};
+    }
     if (sender.tab && !http(sender.url)) throw new Error('Unsupported page.');
     const topPage = sender.tab?.url || msg.page || '';
     const framePage = sender.tab ? (sender.url || topPage) : topPage;

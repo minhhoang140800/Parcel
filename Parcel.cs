@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.3.2.0")]
+[assembly: System.Reflection.AssemblyVersion("1.4.0.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.3.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.4.0.0")]
 
 sealed class Job {
     public string Id {get;set;}
@@ -35,6 +35,8 @@ sealed class Job {
     public string Agent {get;set;}
     // Rename the finished video to the title reported by yt-dlp.
     public bool AutoName {get;set;}
+    // Chrome profile folder name ("Default", "Profile 1"), "parcel" for links added in the app, empty when unknown.
+    public string Profile {get;set;}
 }
 
 sealed class Run {
@@ -49,6 +51,9 @@ sealed class Prefs {
     public string Folder {get;set;}
     public int Parallel {get;set;}
     public long HelperChecked {get;set;}
+    public bool Quiet {get;set;}
+    public Dictionary<string,ProfilePref> Profiles {get;set;}
+    public Dictionary<string,string> Instances {get;set;}
 }
 
 sealed class HtmlPageException : Exception {}
@@ -67,14 +72,12 @@ sealed partial class Parcel : Form {
     static readonly Color Coral = ColorTranslator.FromHtml("#F39278");
     static readonly Color Cream = ColorTranslator.FromHtml("#FFFCF9");
     readonly List<Job> jobs = new List<Job>();
-    readonly Label toast = new Label();
     readonly NotifyIcon tray = new NotifyIcon();
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
     readonly Dictionary<string,Run> active=new Dictionary<string,Run>();
     Prefs prefs=new Prefs();
     bool exiting;
-    string notificationPath, toastPath;
-    DateTime toastUntil;
+    string notificationPath;
     int ticks;
     bool IsActive(Job j){return j!=null&&active.ContainsKey(j.Id);}
     int Parallel(){return Math.Max(1,Math.Min(5,prefs.Parallel<=0?3:prefs.Parallel));}
@@ -124,6 +127,7 @@ sealed partial class Parcel : Form {
             AppDomain.CurrentDomain.UnhandledException+=(sender,e)=>Log("CRASH",Convert.ToString(e.ExceptionObject));
             Log("START","Parcel "+typeof(Parcel).Assembly.GetName().Version.ToString(3));
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
+            try {PrepareWebView();} catch(Exception e){Log("UI",e.ToString());}
             var window=new Parcel(args.Contains("--tray"));
             if(args.Contains("--updated")||args.Contains("--update-failed"))window.Shown+=(sender,e)=>window.ShowUpdateToast(args.Contains("--updated"));
             Application.Run(window);
@@ -150,6 +154,11 @@ sealed partial class Parcel : Form {
             if(bytes.Length!=length)return;
             var d=Json.Deserialize<Dictionary<string,object>>(Encoding.UTF8.GetString(bytes));
             string op=Value(d,"op");
+            string profile=ResolveProfile(Value(d,"instance"),ReadPrefs());
+            var stored=ReadPrefs();
+            ProfilePref pref;
+            bool off=profile.Length>0&&stored.Profiles!=null&&stored.Profiles.TryGetValue(profile,out pref)&&pref.Off;
+            if(off&&(op=="download"||op=="formats"))throw new InvalidOperationException("Parcel is turned off for this Chrome profile. Turn it on in Parcel Settings.");
             if(op=="download") {
                 if(!HttpUrl(Value(d,"url"))) throw new InvalidDataException("Invalid URL");
                 // Cookies never reach the disk in plain text.
@@ -170,7 +179,7 @@ sealed partial class Parcel : Form {
             } else if(op=="update") { StartIfNeeded(""); File.WriteAllText(Path.Combine(Data,"update"), ""); }
             else if(op=="ping") {
                 bool running=IsRunning();
-                Reply(output,new {ok=running,error=running?null:"Parcel is not running. Click Open Parcel to start it.",version=CurrentVersion().ToString(3)});
+                Reply(output,new {ok=running,off,error=running?null:"Parcel is not running. Click Open Parcel to start it.",version=CurrentVersion().ToString(3)});
                 return;
             }
             else throw new InvalidDataException("Unknown command");
@@ -248,10 +257,6 @@ sealed partial class Parcel : Form {
         Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         LoadPrefs();
         BuildSurface();
-        toast.Dock=DockStyle.Bottom; toast.Height=42; toast.Visible=false; toast.BackColor=Peach; toast.Padding=new Padding(14,9,0,0); toast.Cursor=Cursors.Hand;
-        toast.Click+=(sender,e)=>OpenLocation(toastPath);
-        Controls.Add(toast);
-        toast.BringToFront();
         tray.Icon=Icon; tray.Text="Parcel"; tray.Visible=true;
         tray.DoubleClick+=(s,e)=>ShowWindow();
         tray.BalloonTipClicked+=(s,e)=>OpenLocation(notificationPath);
@@ -353,7 +358,6 @@ sealed partial class Parcel : Form {
         AutoUpdateTick();
         var updateSignal=Path.Combine(Data,"update");
         if(File.Exists(updateSignal)){File.Delete(updateSignal);ShowWindow();CheckUpdate();}
-        if(redrawPending&&!fileMenu.Visible&&!moving)Draw();
         if(File.Exists(Path.Combine(Data,"show"))) {File.Delete(Path.Combine(Data,"show"));ShowWindow();}
         bool changed=false;
         foreach(var file in Directory.GetFiles(Inbox,"*.json").OrderBy(File.GetCreationTimeUtc)){
@@ -361,7 +365,12 @@ sealed partial class Parcel : Form {
                 var msg=Json.Deserialize<Dictionary<string,object>>(File.ReadAllText(file));
                 string id=Path.GetFileNameWithoutExtension(file);
                 if(!jobs.Any(j=>j.Id==id)) {
-                    var job=Enqueue(Value(msg,"url"),Value(msg,"page"),Value(msg,"name"),Value(msg,"folder"),Value(msg,"video")=="True",id,ReadHeight(Value(msg,"height")),false);
+                    string profile=ResolveProfile(Value(msg,"instance"),prefs);
+                    ProfilePref pp;
+                    string folder=prefs.Profiles!=null&&prefs.Profiles.TryGetValue(profile,out pp)&&!String.IsNullOrWhiteSpace(pp.Folder)?pp.Folder:Value(msg,"folder");
+                    var job=Enqueue(Value(msg,"url"),Value(msg,"page"),Value(msg,"name"),folder,Value(msg,"video")=="True",id,ReadHeight(Value(msg,"height")),false);
+                    job.Profile=profile;
+                    if(profile.Length>0)SavePrefs();
                     job.Cookies=Value(msg,"cookies");
                     job.Agent=Value(msg,"agent");
                     if(job.Agent.Length>400)job.Agent=null;
@@ -373,13 +382,12 @@ sealed partial class Parcel : Form {
                 string failed=file+".error";
                 File.WriteAllText(failed,e.Message);
                 File.Delete(file);
-                if(Visible)MessageBox.Show(e.Message,"Parcel");
+                ShowToast(e.Message);
             }
         }
         if(changed)Draw();
-        if(toast.Visible && DateTime.UtcNow>=toastUntil)toast.Visible=false;
-        CheckGuide();
-        if(helperBusy||guide.Visible)UpdateGuide();
+        ProfilesTick();
+        if(helperBusy)UpdateGuide();
         while(updateBlocked==0&&active.Count<Parallel()) {
             var job=jobs.FirstOrDefault(j=>j.Status=="Queued");
             if(job==null)break;
@@ -396,7 +404,10 @@ sealed partial class Parcel : Form {
                 UpdateProgress(r.Job);
             }
         }
+        if(pendingToast!=null&&web!=null&&web.Ready){ShowToast(pendingToast);pendingToast=null;}
+        PushState();
     }
+    string pendingToast;
     void PauseAll(){foreach(var r in active.Values)r.Pause=true;foreach(var j in jobs.Where(j=>j.Status=="Queued"))j.Status="Paused";Save();Draw();}
     void ResumeAll(){foreach(var j in jobs.Where(j=>j.Status=="Paused"))j.Status="Queued";Save();Draw();}
     static void KillTree(Process p){
@@ -713,32 +724,16 @@ sealed partial class Parcel : Form {
             &&value>=0&&value<long.MaxValue?(long)value:fallback;
     }
     void ShowUpdateToast(bool success){
-        toastPath=null;
-        toast.Text=success?"Parcel updated  ·  Reload the extension in chrome://extensions":"Update failed  ·  Open the log in Settings";
-        toastUntil=DateTime.UtcNow.AddSeconds(12);toast.Visible=true;
+        pendingToast=success?"Parcel updated to "+CurrentVersion().ToString(3)+".":"The update did not finish. Open the log in Settings.";
     }
     void Notify(Job j){
-        if(Visible&&Form.ActiveForm==this){
-            toastPath=j.Path; toast.Text="Download complete  ·  "+j.Name+"   |   Open file location";
-            toastUntil=DateTime.UtcNow.AddSeconds(7);toast.Visible=true;
-        } else {
-            notificationPath=j.Path;tray.ShowBalloonTip(4000,"Download complete",j.Name,ToolTipIcon.None);
-        }
+        if(Visible&&Form.ActiveForm==this)ShowToast("Download complete · "+j.Name,j.Path);
+        else if(!prefs.Quiet){notificationPath=j.Path;tray.ShowBalloonTip(4000,"Download complete",j.Name,ToolTipIcon.None);}
     }
     void OpenLocation(string path){
         if(File.Exists(path)) Process.Start("explorer.exe","/select,"+Arg(path));
     }
     void OpenJob(Job job){if(job.Status=="Complete"&&File.Exists(job.Path))Process.Start(new ProcessStartInfo(job.Path){UseShellExecute=true});}
-    void KeysFor(object sender,KeyEventArgs e){
-        if(e.KeyCode==Keys.Escape){checkedJobs.Clear();UpdateSelection();e.Handled=true;}
-        if(e.Control&&e.KeyCode==Keys.A){foreach(var id in displayed.Keys)checkedJobs.Add(id);UpdateSelection();e.Handled=true;}
-        if(e.Control&&(e.KeyCode==Keys.C||e.KeyCode==Keys.X)){ClipboardJobs(Picked().ToArray(),e.KeyCode==Keys.X);e.Handled=true;}
-        if(e.KeyCode==Keys.Delete){DeleteJobs(Picked().ToArray());e.Handled=true;}
-        if(e.Control&&e.KeyCode==Keys.V){PasteLinks();e.Handled=true;}
-        if(e.Control&&e.KeyCode==Keys.N){Add();e.Handled=true;}
-        if(e.Control&&e.KeyCode==Keys.F){if(settingsOpen)Settings();searchBox.Visible=true;searchBox.Focus();e.Handled=true;}
-        if(e.KeyCode==Keys.Enter){var chosen=Picked().ToArray();if(chosen.Length==1)OpenJob(chosen[0]);e.Handled=true;}
-    }
     void ClipboardJobs(Job[] group,bool cut){
         if(group.Length==0||group.Any(j=>j.Status!="Complete"||!File.Exists(j.Path)))return;
         var files=new System.Collections.Specialized.StringCollection();files.AddRange(group.Select(j=>j.Path).ToArray());
@@ -760,7 +755,7 @@ sealed partial class Parcel : Form {
                 jobs.Remove(j);
             } catch(Exception e){failed++;Log(j.Id,"Delete failed: "+e.Message);}
         }
-        checkedJobs.Clear();Save();Draw();
+        Save();Draw();
         ShowToast(failed>0?failed+" file(s) could not be deleted. They may be open in another app."
             :group.Length==1?"Moved to the Recycle Bin":group.Length+" downloads moved to the Recycle Bin");
     }
@@ -772,59 +767,14 @@ sealed partial class Parcel : Form {
             if(active.TryGetValue(j.Id,out r)){r.Cancel=true;r.Pause=true;KillTree(r.Proc);}
             else jobs.Remove(j);
         }
-        checkedJobs.Clear();Save();Draw();
+        Save();Draw();
     }
-    void MenuFor(Job job,Control anchor){
-        if(fileMenu.Visible)fileMenu.Close();
-        while(fileMenu.Items.Count>0){var item=fileMenu.Items[0];fileMenu.Items.RemoveAt(0);item.Dispose();}
-        var selected=Picked().ToArray();var group=selected.Contains(job)?selected:new[]{job};
-        var menu=fileMenu;
-        bool open=group.Length==1&&job.Status=="Complete"&&File.Exists(job.Path);
-        bool files=group.All(j=>j.Status=="Complete"&&File.Exists(j.Path));
-        menu.Items.Add("Open",null,(s,e)=>OpenJob(job)).Enabled=open;
-        menu.Items.Add("Open file location",null,(s,e)=>OpenLocation(job.Path)).Enabled=open;
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Copy",null,(s,e)=>ClipboardJobs(group,false)).Enabled=files;
-        menu.Items.Add("Cut",null,(s,e)=>ClipboardJobs(group,true)).Enabled=files;
-        bool busy=group.Any(IsActive);
-        menu.Items.Add(busy?"Cancel download":"Remove from list",null,(s,e)=>BeginInvoke(new Action(()=>RemoveJobs(group))));
-        if(!busy)menu.Items.Add("Delete file",null,(s,e)=>BeginInvoke(new Action(()=>DeleteJobs(group))));
-        if(busy)menu.Items.Add("Pause",null,(s,e)=>{foreach(var j in group)PauseJob(j);});
-        if(group.Any(j=>j.Status=="Paused"||j.Status=="Failed"))menu.Items.Add(job.Status=="Failed"?"Retry":"Resume",null,(s,e)=>{foreach(var j in group)ResumeJob(j);});
-        if(group.Any(j=>j.Status=="Queued"))menu.Items.Add("Pause",null,(s,e)=>{foreach(var j in group)PauseJob(j);});
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Copy download address",null,(s,e)=>Clipboard.SetText(job.Url));
-        if(HttpUrl(job.Page))menu.Items.Add("Open source page",null,(s,e)=>Process.Start(new ProcessStartInfo(job.Page){UseShellExecute=true}));
-        if((job.Status=="Paused"||job.Status=="Failed")&&!job.Video)menu.Items.Add("Refresh download address",null,(s,e)=>{
-            if(HttpUrl(job.Page))Process.Start(new ProcessStartInfo(job.Page){UseShellExecute=true});
-            string url=Prompt("Refresh download address","Paste the new URL for the same file.",job.Url);
-            if(HttpUrl(url)&&url!=job.Url){job.Url=url;job.Status="Queued";Save();Draw();}
-        });
-        if(job.Status=="Queued") {
-            var ordered=jobs.Where(x=>x.Status=="Queued").ToList();int i=ordered.IndexOf(job);
-            menu.Items.Add("Move up",null,(s,e)=>Move(job,ordered[i-1])).Enabled=i>0;
-            menu.Items.Add("Move down",null,(s,e)=>Move(job,ordered[i+1])).Enabled=i+1<ordered.Count;
-        }
-        if(!String.IsNullOrEmpty(job.Error))menu.Items.Add("View error",null,(s,e)=>BeginInvoke(new Action(()=>MessageBox.Show(job.Error,"Parcel"))));
-        menu.Items.Add("View log",null,(s,e)=>OpenLog());
-        menu.Show(anchor,new Point(anchor.Width-menu.PreferredSize.Width,anchor.Height));
-    }
-    void Move(Job a,Job b){int i=jobs.IndexOf(a),k=jobs.IndexOf(b);jobs[i]=b;jobs[k]=a;Save();Draw();}
     void PauseJob(Job j){
         Run r;
         if(active.TryGetValue(j.Id,out r)){r.Pause=true;KillTree(r.Proc);}
         else if(j.Status=="Queued"){j.Status="Paused";Save();Draw();}
     }
     void ResumeJob(Job j){if(j.Status=="Paused"||j.Status=="Failed"){j.Status="Queued";j.Error=null;Save();Draw();}}
-    void CancelJobs(Job[] group){
-        foreach(var j in group){
-            Run r;
-            if(active.TryGetValue(j.Id,out r)){r.Cancel=true;r.Pause=true;KillTree(r.Proc);}
-            else if(j.Status!="Complete"){jobs.Remove(j);DeletePartials(j);}
-            else jobs.Remove(j);
-        }
-        Save();Draw();
-    }
     static void DeletePartials(Job j){
         try {
             var folder=Path.GetDirectoryName(j.Path);
@@ -846,7 +796,7 @@ sealed partial class Parcel : Form {
         foreach(var p in lines.Where(p=>HttpUrl(p[0].Trim()))){
             var url=p[0].Trim();
             bool named=p.Length>1&&p[1].Trim().Length>0;
-            Enqueue(url,"",named?p[1]:"","",IsYouTubeUrl(url),null,0,named);
+            Enqueue(url,"",named?p[1]:"",ProfileFolder(ManualProfile),IsYouTubeUrl(url),null,0,named).Profile=ManualProfile;
             added++;
         }
         if(added>0){Save();Draw();}
@@ -858,82 +808,6 @@ sealed partial class Parcel : Form {
             var text=Clipboard.GetText();
             return String.Join(Environment.NewLine,text.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries).Where(l=>HttpUrl(l.Split('\t')[0].Trim())));
         } catch(Exception){return "";}
-    }
-    void Add(){
-        string raw=Prompt("Add downloads","Paste links, one per line. Add a tab and a file name to rename. Web pages with a video are sent to the video downloader.",ClipboardUrls(),true);
-        if(String.IsNullOrWhiteSpace(raw))return;
-        try {AddText(raw,true);}catch(Exception e){MessageBox.Show(e.Message,"Parcel");}
-    }
-    void PasteLinks(){
-        int n=AddText(ClipboardUrls(),false);
-        ShowToast(n>0?"Added "+n+(n==1?" download":" downloads"):"The clipboard has no HTTP or HTTPS links.");
-    }
-    void ShowToast(string text){toastPath=null;toast.Text=text;toastUntil=DateTime.UtcNow.AddSeconds(4);toast.Visible=true;}
-    static string Prompt(string title,string help,string value,bool multiline=false){
-        using(var f=new Form{Text=title,StartPosition=FormStartPosition.CenterParent,ClientSize=new Size(480,multiline?232:140),BackColor=Cream,Font=new Font("Segoe UI",10),FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,ShowInTaskbar=false}){
-            var label=new Label{Text=help,Left=14,Top=12,Width=452,Height=40};
-            var input=new TextBox{Text=value,Left=14,Top=56,Width=452,Multiline=multiline,Height=multiline?120:26,ScrollBars=multiline?ScrollBars.Vertical:ScrollBars.None,WordWrap=false,AcceptsReturn=multiline};
-            var ok=new Button{Text="OK",DialogResult=DialogResult.OK,Left=296,Top=f.ClientSize.Height-42,Width=82,Height=30};
-            var cancel=new Button{Text="Cancel",DialogResult=DialogResult.Cancel,Left=384,Top=f.ClientSize.Height-42,Width=82,Height=30};
-            f.Controls.AddRange(new Control[]{label,input,ok,cancel});f.AcceptButton=multiline?null:ok;f.CancelButton=cancel;
-            f.Shown+=(s,e)=>{input.Focus();input.SelectAll();};
-            return f.ShowDialog()==DialogResult.OK?input.Text:null;
-        }
-    }
-    void PopulateSettings(FlowLayoutPanel flow){
-            string startup=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"Parcel.lnk");
-            var check=new CheckBox{Text="Start with Windows",AutoSize=true,Checked=File.Exists(startup)};
-            check.CheckedChanged+=(s,e)=> {
-                try {
-                    if(check.Checked){
-                        Type type=Type.GetTypeFromProgID("WScript.Shell");
-                        object shell=Activator.CreateInstance(type);
-                        var flags=System.Reflection.BindingFlags.InvokeMethod;
-                        object link=type.InvokeMember("CreateShortcut",flags,null,shell,new object[]{startup});
-                        var lt=link.GetType();
-                        lt.InvokeMember("TargetPath",System.Reflection.BindingFlags.SetProperty,null,link,new object[]{Application.ExecutablePath});
-                        lt.InvokeMember("Arguments",System.Reflection.BindingFlags.SetProperty,null,link,new object[]{"--tray"});
-                        lt.InvokeMember("Save",flags,null,link,null);
-                    } else if(File.Exists(startup))File.Delete(startup);
-                } catch(Exception err){MessageBox.Show(err.Message,"Parcel");}
-            };
-            flow.Controls.Add(check);
-            flow.Controls.Add(new Label{Text="Download folder",AutoSize=true,Margin=new Padding(3,12,3,2),Font=new Font(Font,FontStyle.Bold)});
-            var folderButton=ActionButton(ShortPath(DefaultFolder()),()=>{},Peach);
-            folderButton.Width=TextRenderer.MeasureText(folderButton.Text,Font).Width+26;
-            var folderTip=new ToolTip();FormClosed+=(s,e)=>folderTip.Dispose();
-            folderTip.SetToolTip(folderButton,DefaultFolder()+"  ·  Click to change");
-            folderButton.Click+=(s,e)=>{
-                using(var pick=new FolderBrowserDialog{Description="Default folder for new downloads. A folder set in the Chrome extension popup takes priority.",SelectedPath=DefaultFolder()}){
-                    if(pick.ShowDialog(this)!=DialogResult.OK)return;
-                    prefs.Folder=pick.SelectedPath;SavePrefs();
-                    folderButton.Text=ShortPath(pick.SelectedPath);
-                    folderButton.Width=TextRenderer.MeasureText(folderButton.Text,Font).Width+26;
-                    folderTip.SetToolTip(folderButton,pick.SelectedPath+"  ·  Click to change");
-                }
-            };
-            flow.Controls.Add(folderButton);
-            var parallel=new FlowLayoutPanel{AutoSize=true,WrapContents=false,Margin=new Padding(0,10,0,4)};
-            parallel.Controls.Add(new Label{Text="Downloads at the same time",AutoSize=true,Margin=new Padding(3,6,8,0)});
-            var count=new NumericUpDown{Minimum=1,Maximum=5,Value=Parallel(),Width=52};
-            count.ValueChanged+=(s,e)=>{prefs.Parallel=(int)count.Value;SavePrefs();};
-            parallel.Controls.Add(count);
-            flow.Controls.Add(parallel);
-            flow.Controls.Add(new Label{Text="Browser",AutoSize=true,Margin=new Padding(3,12,3,2),Font=new Font(Font,FontStyle.Bold)});
-            var browserActions=new FlowLayoutPanel{AutoSize=true,WrapContents=false,Margin=Padding.Empty};
-            browserActions.Controls.Add(ActionButton("Connect to Chrome",Connect,Coral));
-            browserActions.Controls.Add(ActionButton("Disconnect",()=>{
-                foreach(var browser in BrowserKeys)Registry.CurrentUser.DeleteSubKeyTree(browser+Host,false);
-                string manifest=Path.Combine(Data,"host.json");if(File.Exists(manifest))File.Delete(manifest);
-                MessageBox.Show("Chrome disconnected.","Parcel");
-            },Peach));
-            flow.Controls.Add(browserActions);
-            flow.Controls.Add(new Label{Text="App",AutoSize=true,Margin=new Padding(3,12,3,2),Font=new Font(Font,FontStyle.Bold)});
-            var appActions=new FlowLayoutPanel{AutoSize=true,WrapContents=false,Margin=Padding.Empty};
-            appActions.Controls.Add(ActionButton("Update",CheckUpdate,Coral));
-            appActions.Controls.Add(ActionButton("Open log",OpenLog,Peach));
-            flow.Controls.Add(appActions);
-            flow.Controls.Add(updateActions);
     }
     static string ShortPath(string path){
         if(path.Length<=40)return path;
@@ -980,16 +854,5 @@ sealed partial class Parcel : Form {
         }
         return ids;
     }
-    void Connect(){
-        var found=DetectExtensionIds();
-        string help=found.Count>0?"Found the Parcel extension in your browser. Press OK, or add more IDs separated by spaces."
-            :"Load the extension folder in chrome://extensions (Developer mode, Load unpacked), then paste its ID here.";
-        string raw=Prompt("Connect to Chrome",help,String.Join(" ",found));
-        if(raw==null)return;
-        var ids=raw.Split(new[]{' ',',',';','\t','\r','\n'},StringSplitOptions.RemoveEmptyEntries).Select(x=>x.Trim()).Distinct().ToArray();
-        if(ids.Length==0||ids.Any(id=>!Regex.IsMatch(id,"^[a-p]{32}$"))){MessageBox.Show("Invalid extension ID.","Parcel");return;}
-        RegisterHost(ids);
-        extensionLoaded=true;UpdateGuide();
-        MessageBox.Show("Browser connected. Reload the extension in chrome://extensions. Its popup shows Connected when the link works.","Parcel");
-    }
+
 }

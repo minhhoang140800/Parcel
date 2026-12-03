@@ -1,4 +1,6 @@
-# Parcel 1.3.2 · Windows portable source build
+# Parcel 1.4.0 · Windows portable source build
+
+Giao diện mới (WebView2, nhúng sẵn trong Parcel.exe): tab theo Chrome profile, rê chuột vào icon file để Pause/Resume/Retry/mở thư mục, Settings dạng panel trượt (đóng bằng ×, Esc hoặc bấm ra ngoài). Mỗi profile có thư mục tải riêng, đổi tên bằng biểu tượng bút, tắt Parcel cho profile bằng dấu ×. Cần Microsoft Edge WebView2 Runtime (có sẵn trên Windows 10/11).
 
 Cập nhật: Parcel tự kiểm tra bản mới khi mở và mỗi 12 giờ, hiện dải "Update now". Bấm là tải bản nhẹ, kiểm SHA-256, thay file và tự mở lại; extension tự Reload. yt-dlp tự cập nhật mỗi tuần.
 
