@@ -15,7 +15,7 @@ async function instanceId() {
 }
 async function native(message) {
   const reply = await chrome.runtime.sendNativeMessage(host, {...message, instance: await instanceId()});
-  if (message.op === 'ping' && reply) await chrome.storage.session.set({off: reply.off === true, offCheckedAt: Date.now()});
+  if (message.op === 'ping' && reply) await chrome.storage.session.set({off: reply.off === true, offCheckedAt: Date.now(), minSize: Number(reply.minSize) || 0});
   if (!reply?.ok) throw new Error(reply?.error || 'Parcel did not respond.');
   return reply;
 }
@@ -111,10 +111,37 @@ chrome.webRequest.onHeadersReceived.addListener(details => {
   const headers = headerMap(details);
   const type = (headers['content-type'] || '').split(';')[0].trim().toLowerCase();
   if (!headers['www-authenticate'] && (/attachment/i.test(headers['content-disposition'] || '') || BINARY.test(type))) {
-    attachments.set(details.url, {at: Date.now(), name: dispositionName(headers['content-disposition'])});
+    const size = sizeOf(headers);
+    attachments.set(details.url, {at: Date.now(), name: dispositionName(headers['content-disposition']), size});
     if (attachments.size > 256) attachments.delete(attachments.keys().next().value);
+    // A page or frame load that is a file: Chrome is about to start a download. Hide Chrome's download bubble now
+    // so the file goes straight to Parcel without flashing in Chrome (like IDM). Media and XHR are not downloads.
+    if (/^(main_frame|sub_frame|other)$/.test(details.type) && quick.capture && !quick.off && !(quick.minSize > 0 && size > 0 && size < quick.minSize)) hideChromeUi();
   }
 }, {urls:['http://*/*','https://*/*']}, ['responseHeaders']);
+
+// Settings kept in memory for the instant decision above (no await allowed before Chrome shows its bubble).
+const quick = {capture: true, off: false, minSize: 0};
+chrome.storage.local.get('capture').then(v => { quick.capture = v.capture !== false; });
+chrome.storage.session.get(['off', 'minSize']).then(v => { quick.off = v.off === true; quick.minSize = v.minSize || 0; });
+chrome.storage.onChanged.addListener((change, area) => {
+  if (area === 'local' && change.capture) quick.capture = change.capture.newValue !== false;
+  if (area === 'session' && change.off) quick.off = change.off.newValue === true;
+  if (area === 'session' && change.minSize) quick.minSize = change.minSize.newValue || 0;
+});
+// Chrome's download bubble stays hidden while a download is being handed to Parcel, and comes back right after
+// (also after a few seconds if no download followed, and whenever this worker starts).
+let uiTimer = 0;
+function hideChromeUi() {
+  chrome.downloads.setUiOptions?.({enabled: false}).catch(() => {});
+  clearTimeout(uiTimer);
+  uiTimer = setTimeout(showChromeUi, 5000);
+}
+function showChromeUi() {
+  clearTimeout(uiTimer);
+  if (handing > 0) { uiTimer = setTimeout(showChromeUi, 1000); return; }
+  chrome.downloads.setUiOptions?.({enabled: true}).catch(() => {});
+}
 
 // The Referer and Origin the page really sent (CDNs often check them). Kept briefly per request so the
 // matching response below can store them with the media entry. Only player-type requests are watched.
@@ -310,7 +337,9 @@ chrome.tabs.onUpdated.addListener((id, change) => {
   if (change.status === 'loading') { chrome.storage.session.remove(mediaKey(id)); badge(id, 0); }
 });
 
-chrome.downloads.onCreated.addListener(async item => {
+// Whatever happens to the download, Chrome's download bubble comes back afterwards.
+chrome.downloads.onCreated.addListener(item => { takeOver(item).catch(() => {}).finally(showChromeUi); });
+async function takeOver(item) {
   // On unless turned off in the popup (Parcel takes over file downloads, like a download manager should).
   const {capture = true} = await chrome.storage.local.get('capture');
   if ((await chrome.storage.session.get('off')).off) return;
@@ -320,15 +349,29 @@ chrome.downloads.onCreated.addListener(async item => {
   if (!seen || Date.now() - seen.at > 20000) return;
   attachments.delete(url);
   // Every file type goes to Parcel (Hoàng's rule): Chrome keeps a download only when capture is off in the popup,
-  // Parcel is off for this profile, the window is incognito or the address is not http(s).
+  // Parcel is off for this profile, the window is incognito, the address is not http(s), or the file is smaller
+  // than the minimum size set in Parcel Settings.
   const name = item.filename?.split(/[\\/]/).pop() || seen.name || '';
-  try { await chrome.downloads.pause(item.id); } catch { return; }
-  // Remember the paused download: a reload or a stopped worker must never leave it paused (see resumeOrphans).
+  const size = item.totalBytes > 0 ? item.totalBytes : item.fileSize > 0 ? item.fileSize : seen.size || 0;
+  if (size > 0) {
+    let minSize = 0;
+    try { minSize = Number((await chrome.runtime.sendNativeMessage(host, {op: 'ping', instance: await instanceId()}))?.minSize) || 0; } catch {}
+    quick.minSize = minSize;
+    chrome.storage.session.set({minSize}).catch(() => {});
+    if (minSize > 0 && size < minSize) return;
+  }
+  // Mark first, pause second: a reload or a stopped worker must never leave the download paused (resumeOrphans).
   handing++;
-  await markHanding(item.id, true);
-  try { await handOver(item, url, name); }
-  finally { handing--; await markHanding(item.id, false); }
-});
+  try {
+    await markHanding(item.id, true);
+    try { await chrome.downloads.pause(item.id); } catch { return; }
+    try { await handOver(item, url, name); }
+    catch { await chrome.downloads.resume(item.id).catch(() => {}); }
+  } finally {
+    handing--;
+    await markHanding(item.id, false).catch(() => {});
+  }
+}
 async function handOver(item, url, name) {
   let reply;
   try { reply = await send(url, name, item.referrer || '', false, 0, [], {}, true); }
@@ -336,8 +379,13 @@ async function handOver(item, url, name) {
   // Chrome's paused copy is dropped only once Parcel is really receiving the file. If the address worked only
   // once, or Parcel gets a page or an error, Chrome resumes its own download instead.
   if (!await parcelReceives(reply?.id)) {
-    // Withdraw Parcel's copy first so the same file is not downloaded twice, then let Chrome carry on.
-    if (reply?.id) await chrome.runtime.sendNativeMessage(host, {op: 'drop', id: reply.id, instance: await instanceId()}).catch(() => {});
+    // Withdraw Parcel's copy first so the same file is not downloaded twice. If Parcel finished in the meantime,
+    // its copy is kept and Chrome's dropped; otherwise Chrome carries on.
+    if (reply?.id && await withdraw(reply.id) === 'complete') {
+      await chrome.downloads.cancel(item.id).catch(() => {});
+      await chrome.downloads.erase({id: item.id}).catch(() => {});
+      return;
+    }
     await chrome.downloads.resume(item.id).catch(() => {});
     return;
   }
@@ -345,21 +393,39 @@ async function handOver(item, url, name) {
   flyIn(undefined, name);
   await chrome.downloads.erase({id: item.id}).catch(() => {});
 }
+// Asks Parcel to drop the job and waits for the outcome: 'dropped', 'complete' (Parcel already has the file) or 'unknown'.
+async function withdraw(id) {
+  let reply;
+  try { reply = await chrome.runtime.sendNativeMessage(host, {op: 'drop', id, instance: await instanceId()}); } catch { return 'unknown'; }
+  if (reply?.dropped) return 'dropped';
+  for (let i = 0; i < 10; i++) {
+    await new Promise(r => setTimeout(r, 500));
+    let state;
+    try { state = await chrome.runtime.sendNativeMessage(host, {op: 'job', id, instance: await instanceId()}); } catch { return 'unknown'; }
+    if (state?.status === 'Complete') return 'complete';
+    if (state?.status === 'Unknown') return 'dropped';
+  }
+  return 'unknown';
+}
 let handing = 0;
+// One storage key per download, so two hand-overs at the same time never overwrite each other's record.
+const handKey = id => 'hand:' + id;
 async function markHanding(id, on) {
-  const {handingIds = []} = await chrome.storage.session.get('handingIds');
-  await chrome.storage.session.set({handingIds: on ? [...new Set([...handingIds, id])] : handingIds.filter(x => x !== id)});
+  if (on) await chrome.storage.session.set({[handKey(id)]: Date.now()});
+  else await chrome.storage.session.remove(handKey(id));
 }
 // A new worker (after a reload or a crash) resumes Chrome downloads an old worker paused but never settled.
 async function resumeOrphans() {
-  const {handingIds = []} = await chrome.storage.session.get('handingIds');
-  if (!handingIds.length) return;
-  await chrome.storage.session.set({handingIds: []});
-  for (const id of handingIds) {
+  const all = await chrome.storage.session.get(null);
+  const ids = Object.keys(all).filter(k => k.startsWith('hand:')).map(k => Number(k.slice(5)));
+  for (const id of ids) {
+    await chrome.storage.session.remove(handKey(id));
     const [item] = await chrome.downloads.search({id}).catch(() => []);
     if (item?.state === 'in_progress' && item.paused) await chrome.downloads.resume(id).catch(() => {});
   }
 }
+// A worker that stopped while the bubble was hidden must not leave Chrome without it.
+chrome.downloads.setUiOptions?.({enabled: true}).catch(() => {});
 resumeOrphans();
 async function parcelReceives(id, waitMs = 45000) {
   if (!id) return false;
@@ -450,7 +516,7 @@ async function checkAppVersion() {
   await chrome.storage.session.set({versionCheckedAt: Date.now()});
   try {
     const reply = await chrome.runtime.sendNativeMessage(host, {op: 'ping', instance: await instanceId()});
-    await chrome.storage.session.set({off: reply?.off === true, offCheckedAt: Date.now()});
+    await chrome.storage.session.set({off: reply?.off === true, offCheckedAt: Date.now(), minSize: Number(reply?.minSize) || 0});
     const app = reply?.version, mine = chrome.runtime.getManifest().version;
     if (!app || !newer(app, mine) || handing > 0) return;
     const {reloadedFor} = await chrome.storage.local.get('reloadedFor');

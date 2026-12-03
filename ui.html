@@ -35,7 +35,7 @@ h1{font-family:"Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;font-
 .summary,.hint,.footer{color:var(--muted);font-size:12px}
 .title{display:flex;align-items:baseline;gap:10px;min-width:0;flex:0 1 auto}
 .summary{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-.heading .search{flex:0 1 300px;min-width:150px}
+.heading .search{flex:0 1 300px;min-width:150px;margin-left:auto;margin-right:-4px}
 .heading .search input{width:100%}
 .actions{display:flex;gap:8px;flex:none}
 .toolbar .tabs{flex:1}
@@ -180,6 +180,7 @@ legend{padding:0 8px 0 0;font-size:12px;font-weight:700;color:var(--muted)}
   <div class="dialog-head"><h2>Settings</h2><button class="square ghost" data-close aria-label="Close settings">×</button></div>
   <div class="settings">
     <fieldset><legend>Downloads</legend>
+      <div class="setting"><span>Minimum file size<span class="hint" style="display:block">Smaller files are downloaded by the browser.</span></span><select id="minsize"><option value="0">Any size</option><option value="1">1 MB</option><option value="5">5 MB</option><option value="10">10 MB</option><option value="20">20 MB</option><option value="50">50 MB</option><option value="100">100 MB</option></select></div>
       <div class="setting"><span>Downloads at the same time<span class="hint" style="display:block">Up to 5.</span></span><select id="parallel"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></div>
     </fieldset>
     <fieldset><legend>Chrome profiles</legend>
@@ -350,6 +351,7 @@ function renderSettings(){
   if (!$('settings-dialog').open) return;
   const s = state.settings || {};
   $('parallel').value = String(s.parallel || 3);
+  $('minsize').value = String(s.minSize || 0);
   $('startup').checked = !!s.startup;
   $('notify').checked = !!s.notify;
   $('version').textContent = state.version || '';
@@ -461,6 +463,7 @@ document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => b.close
 document.querySelectorAll('dialog').forEach(d => d.addEventListener('click', e => { if (e.target === d) d.close(); }));
 $('add-form').onsubmit = () => { const t = $('urls').value.trim(); if (t) send('add', {text:t}); };
 $('parallel').onchange = e => send('parallel', {value:e.target.value});
+$('minsize').onchange = e => send('minsize', {value:e.target.value});
 $('startup').onchange = e => send('startup', {value:e.target.checked ? 'True' : 'False'});
 $('notify').onchange = e => send('notify', {value:e.target.checked ? 'True' : 'False'});
 $('check-update').onclick = () => send('checkUpdate');

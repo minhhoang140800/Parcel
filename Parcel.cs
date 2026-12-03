@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.7.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.7.2.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.7.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.7.2.0")]
 
 sealed class Job {
     public string Id {get;set;}
@@ -53,11 +53,15 @@ sealed class Run {
     public long Bytes, Total, Speed, Eta=-1, LastBytes, Rate;
     public readonly Stopwatch Clock=new Stopwatch();
     public Process Proc;
+    // Cancelled because Chrome took the download back: remove only this job's own .part file.
+    public bool ExactCleanup;
 }
 
 sealed class Prefs {
     public string Folder {get;set;}
     public int Parallel {get;set;}
+    // Chrome downloads smaller than this (MB) stay in Chrome; 0 = every size goes to Parcel.
+    public int MinSizeMB {get;set;}
     public long HelperChecked {get;set;}
     public bool Quiet {get;set;}
     public Dictionary<string,ProfilePref> Profiles {get;set;}
@@ -190,10 +194,11 @@ sealed partial class Parcel : Form {
                 string id=Value(d,"id");
                 if(!Regex.IsMatch(id??"",@"^[0-9a-f]{32}$"))throw new InvalidDataException("Invalid job.");
                 var queued=Path.Combine(Inbox,id+".json");
-                if(File.Exists(queued)){File.Delete(queued);Reply(output,new {ok=true,dropped=true});return;}
                 var folder=Path.Combine(Data,"drop");
                 Directory.CreateDirectory(folder);
+                // The signal is written even when the inbox file is still there: Parcel may already have read it.
                 File.WriteAllText(Path.Combine(folder,id),"");
+                if(File.Exists(queued)){File.Delete(queued);Reply(output,new {ok=true,dropped=true});return;}
                 StartIfNeeded("--tray");
                 Reply(output,new {ok=true,dropped=false,pending=true});
                 return;
@@ -206,7 +211,8 @@ sealed partial class Parcel : Form {
             } else if(op=="update") { StartIfNeeded(""); File.WriteAllText(Path.Combine(Data,"update"), ""); }
             else if(op=="ping") {
                 bool running=IsRunning();
-                Reply(output,new {ok=running,off,error=running?null:"Parcel is not running. Click Open Parcel to start it.",version=CurrentVersion().ToString(3)});
+                Reply(output,new {ok=running,off,error=running?null:"Parcel is not running. Click Open Parcel to start it.",version=CurrentVersion().ToString(3),
+                    minSize=(long)Math.Max(0,stored.MinSizeMB)*1024*1024});
                 return;
             }
             else throw new InvalidDataException("Unknown command");
@@ -540,7 +546,7 @@ sealed partial class Parcel : Form {
                 j.Status=finished?"Complete":r.Pause?"Paused":"Failed";j.Error=error;active.Remove(j.Id);
                 if(finished)j.Cookies=null;
                 r.Clock.Stop();j.ElapsedSeconds=r.Clock.Elapsed.TotalSeconds;
-                if(r.Cancel&&!finished){jobs.Remove(j);DeletePartials(j);Log(j.Id,"Canceled");Save();Draw();return;}
+                if(r.Cancel&&!finished){jobs.Remove(j);if(r.ExactCleanup)DeleteQuietly(j.Path+".part");else DeletePartials(j);Log(j.Id,"Canceled");Save();Draw();return;}
                 Log(j.Id,j.Status+" · "+j.Bytes+" bytes");
                 Save();Draw();if(finished)Notify(j);
             }));} catch(InvalidOperationException){}
@@ -880,8 +886,9 @@ sealed partial class Parcel : Form {
             if(j==null||j.Status=="Complete")continue;
             Run r;
             Log(id,"Chrome kept this download; removing Parcel's copy");
-            if(active.TryGetValue(id,out r)){r.Cancel=true;r.Pause=true;KillTree(r.Proc);}
-            else {DeletePartials(j);jobs.Remove(j);changed=true;}
+            j.Captured=false; // its temp file is removed exactly below, never by name prefix
+            if(active.TryGetValue(id,out r)){r.Cancel=true;r.Pause=true;r.ExactCleanup=true;KillTree(r.Proc);}
+            else {DeleteQuietly(j.Path+".part");jobs.Remove(j);changed=true;}
         }
         if(changed){Save();Draw();}
     }

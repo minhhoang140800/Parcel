@@ -155,10 +155,10 @@ sealed partial class Parcel {
         string startup=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"Parcel.lnk");
         web.Post(Json.Serialize(new {
             type="state",version=CurrentVersion().ToString(3),
-            jobs=jobs.Where(j=>!IsOff(j.Profile)).Select(JobView).ToArray(),
+            jobs=jobs.Where(j=>!IsOff(j.Profile)).Reverse().Select(JobView).ToArray(), // newest first
             tabs,profiles=cards,addable=others,
             banner,bannerKind,updateMessage,offered=offeredTag,applying=applyingUpdate,
-            settings=new {parallel=Parallel(),startup=File.Exists(startup),notify=!prefs.Quiet}
+            settings=new {parallel=Parallel(),startup=File.Exists(startup),notify=!prefs.Quiet,minSize=prefs.MinSizeMB}
         }));
     }
 
@@ -198,6 +198,7 @@ sealed partial class Parcel {
                 ShowToast(n>0?"Added "+n+(n==1?" download":" downloads"):"Paste or drop an HTTP or HTTPS link.");
                 break;
             }
+            case "minsize":{int v;if(Int32.TryParse(Value(m,"value"),out v)){prefs.MinSizeMB=Math.Max(0,Math.Min(10000,v));SavePrefs();Draw();}break;}
             case "parallel":{int v;if(Int32.TryParse(Value(m,"value"),out v)){prefs.Parallel=Math.Max(1,Math.Min(5,v));SavePrefs();Draw();}break;}
             case "startup":SetStartup(Value(m,"value")=="True");Draw();break;
             case "notify":prefs.Quiet=Value(m,"value")!="True";SavePrefs();Draw();break;
