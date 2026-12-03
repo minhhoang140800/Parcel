@@ -45,12 +45,12 @@ function cleanTitle(title) {
 }
 
 // context = the Referer and Origin Chrome itself sent when the player loaded this address (see onSendHeaders).
-async function send(url, name, page, video = false, height = 0, extra = [], context = {}) {
+async function send(url, name, page, video = false, height = 0, extra = [], context = {}, capture = false) {
   if (!http(url)) throw new Error('This address cannot be downloaded.');
   const {folder = ''} = await chrome.storage.local.get('folder');
   const cookies = youtube(url) ? '' : await cookiesFor([url, page, context.referer, ...extra]);
   const duration = Number.isFinite(context.duration) && context.duration > 0 ? Math.round(context.duration) : 0;
-  return native({op:'download', url, name, page, video, folder, height, cookies, agent:navigator.userAgent, duration, ...headersOf(context)});
+  return native({op:'download', url, name, page, video, folder, height, cookies, agent:navigator.userAgent, duration, capture, ...headersOf(context)});
 }
 function headersOf(context) {
   return {referer: http(context?.referer) ? context.referer : '', origin: /^https?:\/\/[^/]+$/i.test(context?.origin || '') ? context.origin : ''};
@@ -69,13 +69,35 @@ const SKIP_HOST = /(^|\.)(googlevideo\.com|doubleclick\.net|googlesyndication\.c
 // ".../download?id=..." carry the real name only here.
 function dispositionName(value) {
   if (!value) return '';
-  const star = /filename\*\s*=\s*([\w-]*)'[^']*'([^;]+)/i.exec(value);
-  if (star) { try { return decodeURIComponent(star[2].trim().replace(/^"|"$/g, '')).split(/[\\/]/).pop().slice(0, 200); } catch {} }
-  const plain = /filename\s*=\s*("((?:[^"\\]|\\.)*)"|[^;]+)/i.exec(value);
-  if (!plain) return '';
-  const name = plain[2] !== undefined ? plain[2].replace(/\\(.)/g, '$1') : plain[1].trim();
-  return name.split(/[\\/]/).pop().slice(0, 200);
+  // Split into parameters on semicolons outside quotes, then match whole parameter names (RFC 6266).
+  const params = {};
+  for (const part of value.match(/(?:[^;"]|"(?:[^"\\]|\\.)*")+/g) || []) {
+    const eq = part.indexOf('=');
+    if (eq < 0) continue;
+    const key = part.slice(0, eq).trim().toLowerCase();
+    let val = part.slice(eq + 1).trim();
+    if (/^".*"$/.test(val)) val = val.slice(1, -1).replace(/\\(.)/g, '$1');
+    if (!(key in params)) params[key] = val;
+  }
+  let name = '';
+  const star = /^([\w-]*)'[^']*'(.+)$/.exec(params['filename*'] || '');
+  if (star) {
+    try {
+      if (/^utf-8$/i.test(star[1])) name = decodeURIComponent(star[2]);
+      else if (/^(iso-8859-1|latin1)$/i.test(star[1])) name = star[2].replace(/%([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
+    } catch {}
+  }
+  if (!name) name = params.filename || '';
+  return shortName(name.split(/[\\/]/).pop().trim());
 }
+// Keeps the extension when a long name is shortened.
+function shortName(name, max = 200) {
+  if (name.length <= max) return name;
+  const ext = (/\.[A-Za-z0-9]{1,8}$/.exec(name) || [''])[0];
+  return name.slice(0, max - ext.length).replace(/[. ]+$/, '') + ext;
+}
+// Programs and scripts stay in Chrome so its Safe Browsing check and warnings still apply to them.
+const RISKY = /\.(exe|msi|msix|msixbundle|appx|bat|cmd|com|scr|pif|cpl|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|jar|lnk|reg|apk|dmg|pkg|iso|img|vhd|vhdx)$/i;
 function headerMap(details) {
   return Object.fromEntries((details.responseHeaders || []).map(h => [h.name.toLowerCase(), h.value || '']));
 }
@@ -297,18 +319,33 @@ chrome.downloads.onCreated.addListener(async item => {
   const seen = attachments.get(url) || attachments.get(item.url);
   if (!seen || Date.now() - seen.at > 20000) return;
   attachments.delete(url);
-  try { await chrome.downloads.pause(item.id); } catch { return; }
   const name = item.filename?.split(/[\\/]/).pop() || seen.name || '';
-  try {
-    await send(url, name, item.referrer || '');
-  } catch {
-    await chrome.downloads.resume(item.id).catch(() => {});
-    return;
-  }
+  let path = '';
+  try { path = new URL(url).pathname; } catch {}
+  if (RISKY.test(name) || (!name && RISKY.test(path)) || (item.danger && !['safe', 'accepted'].includes(item.danger))) return;
+  try { await chrome.downloads.pause(item.id); } catch { return; }
+  let reply;
+  try { reply = await send(url, name, item.referrer || '', false, 0, [], {}, true); }
+  catch { await chrome.downloads.resume(item.id).catch(() => {}); return; }
+  // Chrome's paused copy is dropped only once Parcel is really receiving the file. If the address worked only
+  // once, or Parcel gets a page or an error, Chrome resumes its own download instead.
+  if (!await parcelReceives(reply?.id)) { await chrome.downloads.resume(item.id).catch(() => {}); return; }
   await chrome.downloads.cancel(item.id).catch(() => {});
   flyIn(undefined, name);
   await chrome.downloads.erase({id: item.id}).catch(() => {});
 });
+async function parcelReceives(id, waitMs = 45000) {
+  if (!id) return false;
+  const until = Date.now() + waitMs;
+  while (Date.now() < until) {
+    let state;
+    try { state = await chrome.runtime.sendNativeMessage(host, {op: 'job', id, instance: await instanceId()}); } catch { return false; }
+    if (state?.received) return true;
+    if (!state?.ok || /^(Failed|Paused)$/.test(state.status || '')) return false;
+    await new Promise(r => setTimeout(r, 700));
+  }
+  return false;
+}
 
 // Shrinks a picture of the download into the bottom-right corner, where Parcel lives in the tray.
 function parcelFly(rect, name, source) {

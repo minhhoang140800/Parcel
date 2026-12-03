@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.6.3.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.4.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.6.3.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.6.4.0")]
 
 sealed class Job {
     public string Id {get;set;}
@@ -38,6 +38,9 @@ sealed class Job {
     public string Origin {get;set;}
     // Length in seconds of the stream Chrome saw; 0 when unknown. Lets a refreshed link prove it found the same video.
     public int Duration {get;set;}
+    // Taken over from a Chrome download. Chrome keeps its paused copy until Parcel has the file, so a web page
+    // instead of the file is an error here (not a reason to look for a video).
+    public bool Captured {get;set;}
     // Rename the finished video to the title reported by yt-dlp.
     public bool AutoName {get;set;}
     // Chrome profile folder name ("Default", "Profile 1"), "parcel" for links added in the app, empty when unknown.
@@ -174,10 +177,17 @@ sealed partial class Parcel : Form {
                 File.Move(temp,Path.ChangeExtension(temp,".json"));
                 // The queue file waits in the inbox; a closed Parcel starts quietly in the tray and picks it up.
                 StartIfNeeded("--tray");
+                Log("CHROME",op);
+                Reply(output,new {ok=true,id});
+                return;
             } else if(op=="formats") {
                 string url=Value(d,"url");
                 if(!HttpUrl(url))throw new InvalidDataException("Invalid video URL.");
                 Reply(output,new {ok=true,heights=VideoHeights(url,Value(d,"page"),Value(d,"cookies"),Value(d,"agent"),Value(d,"referer"),Value(d,"origin"))});
+                return;
+            } else if(op=="job") {
+                // Lets the extension keep Chrome's paused copy until Parcel has really started receiving the file.
+                Reply(output,JobState(Value(d,"id")));
                 return;
             } else if(op=="show") {
                 if(!StartIfNeeded(""))SignalShow();
@@ -191,6 +201,18 @@ sealed partial class Parcel : Form {
             Log("CHROME",op);
             Reply(output,new {ok=true});
         } catch(Exception e) { Log("CHROME ERROR",e.Message); try { Reply(output,new {ok=false,error=e.Message}); } catch {} }
+    }
+    static object JobState(string id){
+        if(!Regex.IsMatch(id??"",@"^[0-9a-f]{32}$"))return new {ok=false,error="Invalid job."};
+        if(File.Exists(Path.Combine(Inbox,id+".json")))return new {ok=true,status="Queued",received=false};
+        try {
+            var path=Path.Combine(Data,"jobs.json");
+            var list=File.Exists(path)?Json.Deserialize<List<Job>>(File.ReadAllText(path)):new List<Job>();
+            var j=list.FirstOrDefault(x=>x.Id==id);
+            if(j==null)return new {ok=true,status="Unknown",received=false};
+            bool received=j.Status=="Complete"||(j.Status=="Downloading"&&!String.IsNullOrEmpty(j.Path)&&File.Exists(j.Path+".part"));
+            return new {ok=true,status=j.Status,received,error=j.Error};
+        } catch(Exception e){return new {ok=true,status="Unknown",received=false,error=e.Message};}
     }
     static bool IsRunning(){
         try {using(var open=Mutex.OpenExisting(Instance)){} return true;}
@@ -381,6 +403,7 @@ sealed partial class Parcel : Form {
                     if(job.Agent.Length>400)job.Agent=null;
                     job.Referer=HttpUrl(Value(msg,"referer"))?Value(msg,"referer"):null;
                     job.Origin=OriginValue(Value(msg,"origin"));
+                    job.Captured=Value(msg,"capture")=="True";
                     int duration;
                     job.Duration=Int32.TryParse(Value(msg,"duration"),out duration)&&duration>0&&duration<86400?duration:0;
                     Save(); changed=true;
@@ -397,6 +420,7 @@ sealed partial class Parcel : Form {
         if(changed)Draw();
         ProfilesTick();
         if(helperBusy)UpdateGuide();
+        if(updateBlocked==0)foreach(var c in jobs.Where(j=>j.Status=="Queued"&&j.Captured&&!active.ContainsKey(j.Id)).ToArray())Begin(c);
         while(updateBlocked==0&&active.Count<Parallel()) {
             var job=jobs.FirstOrDefault(j=>j.Status=="Queued");
             if(job==null)break;
@@ -429,7 +453,11 @@ sealed partial class Parcel : Form {
     }
     static string Clean(string name){
         name=new string(name.Select(c=>Array.IndexOf(Path.GetInvalidFileNameChars(),c)>=0?'_':c).ToArray()).Trim().TrimEnd('.');
-        if(name.Length>135)name=name.Substring(0,135).TrimEnd('.');
+        if(name.Length>135){
+            // Shorten the part before the extension so "very long name.pdf" stays a .pdf.
+            var ext=Regex.Match(name,@"\.[A-Za-z0-9]{1,8}$").Value;
+            name=name.Substring(0,135-ext.Length).TrimEnd('.',' ')+ext;
+        }
         if(String.IsNullOrWhiteSpace(name))name="Download";
         if(Regex.IsMatch(name,@"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])([.]|$)",RegexOptions.IgnoreCase))name="_"+name;
         return name;
@@ -476,6 +504,7 @@ sealed partial class Parcel : Form {
                 else {
                     try {Transfer(r);}
                     catch(HtmlPageException){
+                        if(j.Captured)throw new IOException("The site sent a web page instead of the file. Chrome keeps the download.");
                         // The link is a web page, not a file. Let yt-dlp find the video on it.
                         Log(j.Id,"Web page received, switching to video download");
                         Invoke(new Action(()=>{
