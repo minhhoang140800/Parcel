@@ -210,28 +210,68 @@
     scanShadows();
     return [...document.querySelectorAll('video'), ...shadowVideos];
   }
+  const up = node => node.parentElement || node.getRootNode?.()?.host || null;
+  const holds = (outer, inner) => { for (let n = inner; n; n = up(n)) if (n === outer) return true; return false; };
+  // The element actually painted at a point (through shadow roots), ignoring Parcel's own button.
+  function topAt(x, y) {
+    let element = document.elementsFromPoint(x, y).find(e => e !== overlay);
+    for (let i = 0; element?.shadowRoot && i < 10; i++) {
+      const inner = element.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === element) break;
+      element = inner;
+    }
+    return element || null;
+  }
+  // True when the painted element is part of this video's player, not a header, dialog or panel laid over it.
+  function belongs(v, element) {
+    if (!element) return false;
+    if (element === v) return true;
+    let common = element;
+    for (; common && !holds(common, v); common = up(common)) {
+      const place = getComputedStyle(common).position;
+      if (place === 'fixed' || place === 'sticky') return false;
+    }
+    if (!common) return false;
+    let depth = 0;
+    for (let n = up(v); n && n !== common && depth <= 5; n = up(n)) depth++;
+    return depth < 5;
+  }
+  // The part of the video people can see: inside the window and scroll boxes, below anything covering its top.
+  function visibleBox(v) {
+    const r = v.getBoundingClientRect();
+    let top = Math.max(r.top, 0), right = Math.min(r.right, innerWidth), bottom = Math.min(r.bottom, innerHeight), left = Math.max(r.left, 0);
+    for (let n = up(v); n && n !== document.documentElement && n !== document.body; n = up(n)) {
+      const s = getComputedStyle(n);
+      if (s.overflowX !== 'visible' || s.overflowY !== 'visible') {
+        const c = n.getBoundingClientRect();
+        top = Math.max(top, c.top); right = Math.min(right, c.right); bottom = Math.min(bottom, c.bottom); left = Math.max(left, c.left);
+      }
+      if (s.position === 'fixed') break;
+    }
+    if (right - left < 120) return null;
+    const x = right - 14;
+    for (let y = top + 2; y < bottom - 30; y += 8) if (belongs(v, topAt(x, y))) return {top: y - 2, right, bottom};
+    return null;
+  }
   function videoAt(x, y) {
+    const top = topAt(x, y);
     const hit = videoInRoot(document, x, y);
-    if (hit && majorPlayer(hit)) return hit;
+    if (hit && majorPlayer(hit) && belongs(hit, top)) return hit;
     // Player controls often cover the video and catch the pointer.
-    const top = document.elementFromPoint(x, y);
     return allVideos().find(v => {
       if (!majorPlayer(v)) return false;
       const b = v.getBoundingClientRect();
-      if (!(x >= b.left && x <= b.right && y >= b.top && y <= b.bottom)) return false;
-      let box = v.parentElement || v.getRootNode()?.host;
-      for (let i = 0; box && i < 4; i++, box = box.parentElement || box.getRootNode()?.host) if (box.contains(top)) return true;
-      return false;
+      return x >= b.left && x <= b.right && y >= b.top && y <= b.bottom && belongs(v, top);
     });
   }
 
   function position() {
-    if (!video?.isConnected || !majorPlayer(video)) { closePanel(); overlay.style.display = 'none'; return; }
+    const box = video?.isConnected && majorPlayer(video) && visibleBox(video);
+    if (!box) { closePanel(); overlay.style.display = 'none'; return; }
     const parent = document.fullscreenElement || document.documentElement;
     if (overlay.parentNode !== parent && parent !== video) parent.append(overlay);
-    const r = video.getBoundingClientRect();
-    overlay.style.top = Math.max(4, r.top + 10) + 'px';
-    overlay.style.left = Math.max(4, Math.min(innerWidth - 8, r.right - 10) - overlay.offsetWidth) + 'px';
+    overlay.style.top = Math.max(4, box.top + 10) + 'px';
+    overlay.style.left = Math.max(4, box.right - 10 - overlay.offsetWidth) + 'px';
   }
   function hide(delay = 250) {
     clearTimeout(hideTimer);
@@ -256,10 +296,11 @@
       if (hiddenHere || profileOff) return;
       if (!panel.hidden || overlay.matches(':hover') || overlay.matches(':focus-within')) return;
       let found = videoAt(x, y);
-      // Show only when the pointer is in the top-right corner of the player, where the button sits.
+      // Show only when the pointer is in the top-right corner of the visible part of the player, where the button sits.
       if (found) {
         const b = found.getBoundingClientRect();
-        if (!(x >= b.right - 165 && x <= b.right + 8 && y >= b.top - 8 && y <= b.top + 65)) found = null;
+        const box = x >= b.right - 165 && x <= b.right + 8 && visibleBox(found);
+        if (!box || !(x >= box.right - 165 && x <= box.right + 8 && y >= box.top - 8 && y <= box.top + 65)) found = null;
       }
       if (found) {
         video = found;
