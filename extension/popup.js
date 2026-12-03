@@ -75,7 +75,7 @@ function button(text, action, primary) {
     head.append(name, document.createElement('br'), info);
     const row = document.createElement('div');
     row.className = 'qualities';
-    const add = height => send({op:'video', url: item.url, page, title: media.title, height, kind: 'stream', resolve: item.kind !== 'file'}, 'Added to Parcel.');
+    const add = height => send({op:'video', url: item.url, page, title: media.title, height, kind: 'stream', resolve: item.kind !== 'file', frame: item.frame}, 'Added to Parcel.');
     if (item.heights?.length) for (const h of item.heights) row.append(button(h + 'p', () => add(h), h === item.heights[0]));
     else row.append(button('Download', () => add(0), true));
     box.append(head, row);

@@ -168,31 +168,34 @@
     return null;
   }
   // Streams seen in this frame, best match for this player first (its length is the strongest hint).
-  async function seenStreams(element) {
-    try { return (await ask({op:'streams', duration: Number.isFinite(element.duration) ? element.duration : 0})).items || []; }
-    catch (e) { if (/invalidated/i.test(e.message)) throw e; return []; }
+  // self = what Chrome saw for the player's own address, even a variant playlist hidden under its master.
+  async function seenStreams(element, src = '') {
+    try {
+      const reply = await ask({op:'streams', src, duration: Number.isFinite(element.duration) ? element.duration : 0});
+      return {items: reply.items || [], self: reply.self || null};
+    } catch (e) { if (/invalidated/i.test(e.message)) throw e; return {items: [], self: null}; }
   }
   async function sources(element) {
     const media = element.currentSrc || element.src || '';
+    const direct = /^https?:\/\//i.test(media);
     if (site) {
       if (!site.page) return {page: {url: location.href}};
       const link = permalink(element);
       if (link) return {page: {url: link}};
-      // No post link in a feed: offer the streams this player loaded, if Parcel saw any.
-      const streams = await seenStreams(element);
+      // No post link in a feed: offer only streams whose length matches this player; others may be an earlier post.
+      const {items} = await seenStreams(element);
+      const streams = items.filter(s => s.match);
       return streams.length ? {streams, page: {url: location.href}} : {missing: true};
     }
-    const direct = /^https?:\/\//i.test(media);
+    const {items, self} = await seenStreams(element, direct ? media : '');
     if (direct && !/\.(m3u8|mpd)([?#]|$)/i.test(media)) {
       // An address without an extension may still be a playlist; trust the type Chrome saw for it.
-      const streams = await seenStreams(element);
-      const seen = streams.find(s => s.url === media);
-      if (!seen || seen.kind === 'file') return {file: {url: media}};
-      return {streams: [seen, ...streams.filter(s => s !== seen)], page: {url: location.href}};
+      if (!self || self.kind === 'file') return {file: {url: media}};
+      return {streams: [self, ...items.filter(s => s.url !== media)], page: {url: location.href}};
     }
-    let streams = await seenStreams(element);
+    let streams = items;
     if (direct) {
-      const seen = streams.find(s => s.url === media) || {url: media, kind: /\.mpd/i.test(media) ? 'dash' : 'hls'};
+      const seen = self || {url: media, kind: /\.mpd/i.test(media) ? 'dash' : 'hls'};
       streams = [seen, ...streams.filter(s => s.url !== media)];
     }
     return {streams, page: {url: location.href}};

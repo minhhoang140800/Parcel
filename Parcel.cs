@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.6.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.1.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.6.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.6.1.0")]
 
 sealed class Job {
     public string Id {get;set;}
@@ -36,6 +36,8 @@ sealed class Job {
     // Referer and Origin Chrome sent when the player loaded this address; some CDNs refuse requests without them.
     public string Referer {get;set;}
     public string Origin {get;set;}
+    // Length in seconds of the stream Chrome saw; 0 when unknown. Lets a refreshed link prove it found the same video.
+    public int Duration {get;set;}
     // Rename the finished video to the title reported by yt-dlp.
     public bool AutoName {get;set;}
     // Chrome profile folder name ("Default", "Profile 1"), "parcel" for links added in the app, empty when unknown.
@@ -379,6 +381,8 @@ sealed partial class Parcel : Form {
                     if(job.Agent.Length>400)job.Agent=null;
                     job.Referer=HttpUrl(Value(msg,"referer"))?Value(msg,"referer"):null;
                     job.Origin=OriginValue(Value(msg,"origin"));
+                    int duration;
+                    job.Duration=Int32.TryParse(Value(msg,"duration"),out duration)&&duration>0&&duration<86400?duration:0;
                     Save(); changed=true;
                 }
                 File.Delete(file);
@@ -659,10 +663,13 @@ sealed partial class Parcel : Form {
         var j=r.Job;
         try {Video(r);}
         catch(IOException e){
-            if(r.Pause||!LinkRefused(e.Message)||!HttpUrl(j.Page)||j.Page==j.Url||IsYouTubeUrl(j.Url))throw;
-            Log(j.Id,"Stream address refused or expired, finding the video again on "+j.Page);
+            // Only when the stream's length is known: yt-dlp must find a video of that length on the page,
+            // otherwise a page with several videos could give a different one.
+            if(r.Pause||j.Duration<=0||!LinkRefused(e.Message)||!HttpUrl(j.Page)||j.Page==j.Url||IsYouTubeUrl(j.Url))throw;
+            Log(j.Id,"Stream address refused or expired, finding the "+j.Duration+" s video again on "+j.Page);
             DeletePartials(j);
-            Video(r,j.Page);
+            try {Video(r,j.Page);}
+            catch(IOException again){Log(j.Id,"Refresh failed: "+again.Message);throw e;}
         }
     }
     static bool LinkRefused(string m){return Regex.IsMatch(m??"",@"HTTP Error (403|404|410)|\((403|404|410)\)|Forbidden|Gone|expired",RegexOptions.IgnoreCase);}
@@ -693,6 +700,10 @@ sealed partial class Parcel : Form {
         string deno=Path.Combine(Root,"tools","deno.exe");
         AddVideoRuntime(args);
         bool stream=source==j.Url;
+        if(!stream){
+            args.Add("--match-filter");args.Add("duration>="+(j.Duration-3)+" & duration<="+(j.Duration+3));
+            args.Add("--max-downloads");args.Add("1");
+        }
         string cookieFile=AddBrowserContext(args,source,j.Page,Unprotect(j.Cookies),j.Agent,stream?j.Referer:null,stream?j.Origin:null);
         args.Add("--");args.Add(source);
         Log(j.Id,"Helpers: yt-dlp present; FFmpeg="+merge+"; Deno="+File.Exists(deno)+"; Cookies="+(cookieFile!=null));
@@ -737,7 +748,8 @@ sealed partial class Parcel : Form {
                 r.Proc=null;
                 Log(j.Id,"yt-dlp exit code "+process.ExitCode);
                 if(String.IsNullOrEmpty(finalPath)||!File.Exists(finalPath))finalPath=File.Exists(j.Path)?j.Path:null;
-                if(process.ExitCode!=0||finalPath==null)throw new IOException(lastError??last??"Video download failed.");
+                // yt-dlp exits with 101 once --max-downloads (refreshed link) is reached; the file is complete.
+                if((process.ExitCode!=0&&!(process.ExitCode==101&&!stream))||finalPath==null)throw new IOException(lastError??last??"Video download failed.");
             }
         } finally {r.Proc=null;DeleteQuietly(cookieFile);}
         Invoke(new Action(()=>{
@@ -811,6 +823,11 @@ sealed partial class Parcel : Form {
         else if(j.Status=="Queued"){j.Status="Paused";Save();Draw();}
     }
     void ResumeJob(Job j){if(j.Status=="Paused"||j.Status=="Failed"){j.Status="Queued";j.Error=null;Save();Draw();}}
+    // What follows "<stem>." in yt-dlp's temporary files: "mp4.part", "mp4.ytdl", "mp4.part-Frag3", "f137.mp4(.part)".
+    // A different job's file such as "video.backup.mp4.part" (stem "video") does not match.
+    static bool IsPartialOf(string rest){
+        return Regex.IsMatch(rest,@"^(f[\w-]*\d[\w-]*\.\w+(\.part(-Frag\d+)?)?|\w+\.(part(-Frag\d+)?|ytdl))$",RegexOptions.IgnoreCase);
+    }
     static void DeletePartials(Job j){
         try {
             var folder=Path.GetDirectoryName(j.Path);
@@ -818,7 +835,7 @@ sealed partial class Parcel : Form {
             if(!Directory.Exists(folder))return;
             foreach(var f in Directory.GetFiles(folder,stem+"*")){
                 var name=Path.GetFileName(f);
-                if(name.StartsWith(stem+".",StringComparison.OrdinalIgnoreCase)&&Regex.IsMatch(name,@"(\.part|\.ytdl|\.part-Frag\d+|\.f[\w-]+\.\w+(\.part)?)$",RegexOptions.IgnoreCase))
+                if(name.StartsWith(stem+".",StringComparison.OrdinalIgnoreCase)&&IsPartialOf(name.Substring(stem.Length+1)))
                     DeleteQuietly(f);
             }
         } catch(Exception){}

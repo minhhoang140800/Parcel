@@ -49,7 +49,8 @@ async function send(url, name, page, video = false, height = 0, extra = [], cont
   if (!http(url)) throw new Error('This address cannot be downloaded.');
   const {folder = ''} = await chrome.storage.local.get('folder');
   const cookies = youtube(url) ? '' : await cookiesFor([url, page, context.referer, ...extra]);
-  return native({op:'download', url, name, page, video, folder, height, cookies, agent:navigator.userAgent, ...headersOf(context)});
+  const duration = Number.isFinite(context.duration) && context.duration > 0 ? Math.round(context.duration) : 0;
+  return native({op:'download', url, name, page, video, folder, height, cookies, agent:navigator.userAgent, duration, ...headersOf(context)});
 }
 function headersOf(context) {
   return {referer: http(context?.referer) ? context.referer : '', origin: /^https?:\/\/[^/]+$/i.test(context?.origin || '') ? context.origin : ''};
@@ -146,8 +147,7 @@ function updateTab(tab, change) {
 const RANGE_PARAM = /^(range|bytestart|byteend|start|end|rn|rbuf)$/i;
 function fileKey(address) {
   const u = new URL(address);
-  const query = [...u.searchParams].filter(([k]) => !RANGE_PARAM.test(k)).map(([k, v]) => k + '=' + v).sort().join('&');
-  return u.origin + u.pathname + '?' + query;
+  return u.origin + u.pathname + '?' + JSON.stringify([...u.searchParams].filter(([k]) => !RANGE_PARAM.test(k)));
 }
 function sameFile(a, b) {
   if (a.url === b.url) return true;
@@ -158,10 +158,12 @@ function sameFile(a, b) {
 async function record(tab, entry) {
   let fresh = false;
   await updateTab(tab, entries => {
-    const old = entries.find(e => sameFile(e, entry));
+    // One entry per frame: two frames can load the same address with different Referer/Origin.
+    const same = e => e.frame === entry.frame && sameFile(e, entry);
+    const old = entries.find(same);
     if (old && old.url === entry.url && Date.now() - old.at < 5000) return null;
     fresh = !old || old.url !== entry.url;
-    return [{...old, ...entry}, ...entries.filter(e => !sameFile(e, entry))].slice(0, 30);
+    return [{...old, ...entry}, ...entries.filter(e => !same(e))].slice(0, 30);
   });
   if (fresh && entry.kind === 'hls') inspectPlaylist(tab, entry.url).catch(() => {});
   if (fresh && entry.kind === 'dash') inspectDash(tab, entry.url).catch(() => {});
@@ -170,6 +172,11 @@ async function record(tab, entry) {
 function visible(entries) {
   const children = new Set(entries.flatMap(e => e.children || []));
   return entries.filter(e => !children.has(e.url));
+}
+// The same address seen in several frames is listed once where frames do not matter (popup).
+function unique(entries) {
+  const seen = new Set();
+  return entries.filter(e => !seen.has(e.url) && seen.add(e.url));
 }
 function badge(tab, count) {
   chrome.action.setBadgeBackgroundColor({tabId: tab, color: '#F39278'}).catch(() => {});
@@ -183,7 +190,7 @@ async function inspectPlaylist(tab, url) {
   const info = {drm: /METHOD=SAMPLE-AES|KEYFORMAT="(com\.apple\.streamingkeydelivery|urn:uuid)/i.test(text)};
   const lines = text.split(/\r?\n/);
   if (/#EXT-X-STREAM-INF/i.test(text)) {
-    const heights = new Set(), children = [];
+    const heights = new Set(), children = [], variants = [];
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       const media = /^#EXT-X-MEDIA:.*URI="([^"]+)"/i.exec(line);
@@ -192,11 +199,12 @@ async function inspectPlaylist(tab, url) {
       const resolution = /RESOLUTION=\d+x(\d+)/i.exec(line);
       if (resolution) heights.add(Number(resolution[1]));
       const next = lines.slice(i + 1).find(l => l.trim() && !l.startsWith('#'));
-      if (next) { try { children.push(new URL(next.trim(), url).href); } catch {} }
+      if (next) { try { const v = new URL(next.trim(), url).href; children.push(v); variants.push(v); } catch {} }
     }
     Object.assign(info, {master: true, heights: [...heights].sort((a, b) => b - a), children});
     // A master playlist has no length; read it from one variant so the stream can be matched to its player.
-    const variant = children.find(c => !/\.(aac|m4a|vtt)(?:[?#]|$)/i.test(c));
+    // Audio and subtitle renditions (EXT-X-MEDIA) are not used here: they may have no length or other keys.
+    const variant = variants[0];
     if (variant) {
       try {
         const child = await fetch(variant, {credentials: 'include'});
@@ -227,31 +235,41 @@ async function inspectDash(tab, url) {
   const heights = new Set();
   for (const m of text.matchAll(/<Representation\b[^>]*>/gi)) {
     const tag = m[0];
-    const height = /\sheight="(\d+)"/i.exec(tag);
-    if (height && !/mimeType="audio/i.test(tag)) heights.add(Number(height[1]));
+    const height = /\sheight=["'](\d+)["']/i.exec(tag);
+    if (height && !/mimeType=["']audio/i.test(tag)) heights.add(Number(height[1]));
   }
   if (heights.size) info.heights = [...heights].sort((a, b) => b - a);
-  const length = /mediaPresentationDuration="PT(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?"/i.exec(text);
+  const length = /mediaPresentationDuration=["']PT(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?["']/i.exec(text);
   if (length) info.duration = Math.round((Number(length[1]) || 0) * 3600 + (Number(length[2]) || 0) * 60 + (Number(length[3]) || 0));
   await updateTab(tab, entries => entries.map(e => e.url === url ? {...e, ...info} : e));
 }
 // Streams for one player: its own frame first, then ones whose length matches the video, then the newest.
 async function mediaFor(tab, frame, duration = 0) {
   const items = visible((await chrome.storage.session.get(mediaKey(tab)))[mediaKey(tab)] || []).filter(e => !e.drm);
-  if (frame === undefined && !duration) return items;
+  if (frame === undefined && !duration) return unique(items);
   const own = frame === undefined ? items : items.filter(e => e.frame === frame);
   const list = own.length ? own : items;
   const fits = e => duration > 0 && e.duration > 0 && Math.abs(e.duration - duration) <= Math.max(2, duration * 0.02);
   const misfit = e => duration > 0 && e.duration > 0 && !fits(e);
-  return list.map((e, i) => ({e, i, score: (fits(e) ? 2 : 0) - (misfit(e) ? 1 : 0)}))
+  // match = the stream's length agrees with this player, the only proof that ties a stream to one video in a feed.
+  return list.map((e, i) => ({e: {...e, match: fits(e)}, i, score: (fits(e) ? 2 : 0) - (misfit(e) ? 1 : 0)}))
     .sort((a, b) => b.score - a.score || a.i - b.i).map(x => x.e);
 }
-// The browser context recorded for an address, found across the tab's media list.
-async function contextFor(tab, url) {
+// The raw entry for an address, including variant playlists hidden under their master.
+async function entryFor(tab, url, frame) {
+  if (tab === undefined || !url) return null;
+  const entries = (await chrome.storage.session.get(mediaKey(tab)))[mediaKey(tab)] || [];
+  const matches = entries.filter(e => e.url === url);
+  return matches.find(e => e.frame === frame) || matches[0] || null;
+}
+// The browser context recorded for an address, from the frame that asked when it has one.
+async function contextFor(tab, url, frame) {
   if (tab === undefined) return {};
   const entries = (await chrome.storage.session.get(mediaKey(tab)))[mediaKey(tab)] || [];
-  const hit = entries.find(e => e.url === url) || entries.find(e => { try { return sameFile(e, {url, kind: e.kind}); } catch { return false; } });
-  return hit ? {referer: hit.referer, origin: hit.origin} : {};
+  const like = e => e.url === url || (() => { try { return sameFile(e, {url, kind: e.kind}); } catch { return false; } })();
+  const hits = entries.filter(like);
+  const hit = hits.find(e => e.frame === frame) || hits[0];
+  return hit ? {referer: hit.referer, origin: hit.origin, duration: hit.duration || 0} : {};
 }
 
 chrome.tabs.onRemoved.addListener(id => chrome.storage.session.remove(mediaKey(id)));
@@ -366,7 +384,7 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === 'parcel-link') job = send(info.linkUrl, '', info.pageUrl, youtube(info.linkUrl));
   else if (info.menuItemId === 'parcel-video') {
     const direct = http(info.srcUrl);
-    job = (direct ? contextFor(tab?.id, info.srcUrl) : Promise.resolve({})).then(context =>
+    job = (direct ? contextFor(tab?.id, info.srcUrl, info.frameId) : Promise.resolve({})).then(context =>
       send(direct ? info.srcUrl : (info.frameUrl || info.pageUrl), cleanTitle(tab?.title), info.frameUrl || info.pageUrl, true, 0, [tab?.url], context));
   }
   job?.then(() => { chrome.action.setBadgeText({text:'✓', tabId:tab.id}).catch(() => {}); flyIn(tab.id, info.linkUrl ? (() => { try { return decodeURIComponent(info.linkUrl.split(/[?#]/)[0].split('/').pop()); } catch { return ''; } })() : tab.title); },
@@ -394,14 +412,16 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
     if (msg.op === 'formats') {
       if (!http(msg.url)) throw new Error('Invalid video address.');
       const page = msg.kind === 'stream' ? framePage : topPage;
-      const context = msg.kind === 'stream' ? await contextFor(tabId, msg.url) : {};
+      const frame = sender.tab ? sender.frameId : msg.frame;
+      const context = msg.kind === 'stream' ? await contextFor(tabId, msg.url, frame) : {};
       const cookies = youtube(msg.url) ? '' : await cookiesFor([msg.url, page, topPage, context.referer]);
       return native({op:'formats', url:msg.url, page, cookies, agent:navigator.userAgent, ...headersOf(context)});
     }
     if (msg.op === 'video') {
       const page = msg.kind === 'stream' ? framePage : topPage;
       const title = cleanTitle(msg.title || sender.tab?.title) || 'Video';
-      const context = msg.kind === 'stream' ? await contextFor(tabId, msg.url) : {};
+      const frame = sender.tab ? sender.frameId : msg.frame;
+      const context = msg.kind === 'stream' ? await contextFor(tabId, msg.url, frame) : {};
       const reply = await send(msg.url, title, page, msg.resolve !== false, Number.isInteger(msg.height) ? msg.height : 0, [topPage], context);
       if (!sender.tab) flyIn(undefined, title);
       return reply;
@@ -409,7 +429,8 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
     if (msg.op === 'streams') {
       if (!sender.tab) return {ok:true, items:[]};
       const duration = Number.isFinite(msg.duration) && msg.duration > 0 ? msg.duration : 0;
-      return {ok:true, items: await mediaFor(sender.tab.id, sender.frameId, duration)};
+      const self = await entryFor(sender.tab.id, msg.src, sender.frameId);
+      return {ok:true, items: await mediaFor(sender.tab.id, sender.frameId, duration), self: self && !self.drm ? self : null};
     }
     if (msg.op === 'media') {
       const [tab] = await chrome.tabs.query({active:true, currentWindow:true});
