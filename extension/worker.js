@@ -96,10 +96,6 @@ function shortName(name, max = 200) {
   const ext = (/\.[A-Za-z0-9]{1,8}$/.exec(name) || [''])[0];
   return name.slice(0, max - ext.length).replace(/[. ]+$/, '') + ext;
 }
-// Programs and scripts stay in Chrome so its Safe Browsing check and warnings still apply to them.
-const RISKY = /\.(exe|msi|msix|msixbundle|appx|bat|cmd|com|scr|pif|cpl|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|jar|lnk|reg|apk|dmg|pkg|iso|img|vhd|vhdx)\s*$/i;
-const RISKY_TYPE = /^application\/(x-msdownload|x-msdos-program|x-msi|x-ms-installer|x-ms-shortcut|vnd\.microsoft\.portable-executable|x-dosexec|x-executable|vnd\.android\.package-archive|java-archive|x-java-archive|x-apple-diskimage|x-iso9660-image|x-bat|x-sh|hta)$/i;
-function decodeURIComponentSafe(value) { try { return decodeURIComponent(value); } catch { return value; } }
 function headerMap(details) {
   return Object.fromEntries((details.responseHeaders || []).map(h => [h.name.toLowerCase(), h.value || '']));
 }
@@ -115,8 +111,7 @@ chrome.webRequest.onHeadersReceived.addListener(details => {
   const headers = headerMap(details);
   const type = (headers['content-type'] || '').split(';')[0].trim().toLowerCase();
   if (!headers['www-authenticate'] && (/attachment/i.test(headers['content-disposition'] || '') || BINARY.test(type))) {
-    attachments.set(details.url, {at: Date.now(), name: dispositionName(headers['content-disposition']), type,
-      rawName: headers['content-disposition'] || ''});
+    attachments.set(details.url, {at: Date.now(), name: dispositionName(headers['content-disposition'])});
     if (attachments.size > 256) attachments.delete(attachments.keys().next().value);
   }
 }, {urls:['http://*/*','https://*/*']}, ['responseHeaders']);
@@ -322,14 +317,9 @@ chrome.downloads.onCreated.addListener(async item => {
   const seen = attachments.get(url) || attachments.get(item.url);
   if (!seen || Date.now() - seen.at > 20000) return;
   attachments.delete(url);
+  // Every file type goes to Parcel (Hoàng's rule): Chrome keeps a download only when capture is off in the popup,
+  // Parcel is off for this profile, the window is incognito or the address is not http(s).
   const name = item.filename?.split(/[\\/]/).pop() || seen.name || '';
-  let path = '';
-  try { path = new URL(url).pathname; } catch {}
-  // Any sign of a program keeps it in Chrome: Chrome's name, the server's name (before shortening), the address
-  // (Parcel borrows its extension when the name has none) or the content type.
-  const rawNames = (seen.rawName.match(/filename\*?\s*=\s*("[^"]*"|[^;]*)/gi) || []).map(p => decodeURIComponentSafe(p.replace(/^[^=]*=\s*/, '').replace(/^"|"$/g, '').replace(/^[\w-]*'[^']*'/, '')).trim());
-  if ([name, seen.name, path, ...rawNames].some(n => RISKY.test(n || '')) || RISKY_TYPE.test(seen.type || '') ||
-      (item.mime && RISKY_TYPE.test(item.mime)) || (item.danger && !['safe', 'accepted'].includes(item.danger))) return;
   try { await chrome.downloads.pause(item.id); } catch { return; }
   let reply;
   try { reply = await send(url, name, item.referrer || '', false, 0, [], {}, true); }
@@ -407,7 +397,23 @@ function newer(a, b) {
   for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
   return false;
 }
+// Parcel loads this extension from its own folder, so reading manifest.json gives the version now on disk.
+// When Parcel has updated the files, that differs from the code Chrome is running: reload at once.
+// It costs one local file read, so it runs on every wake-up and every minute.
+async function reloadIfUpdated() {
+  try {
+    const disk = (await (await fetch(chrome.runtime.getURL('manifest.json'), {cache: 'no-store'})).json()).version;
+    if (!disk || disk === chrome.runtime.getManifest().version) return false;
+    const {reloadedFor} = await chrome.storage.local.get('reloadedFor');
+    if (reloadedFor === disk) return false; // already reloaded once for it; never loop
+    await chrome.storage.local.set({reloadedFor: disk});
+    chrome.runtime.reload();
+    return true;
+  } catch { return false; }
+}
+// Older Parcel builds may update the app without the files here; ask the app too, at most every 10 minutes.
 async function checkAppVersion() {
+  if (await reloadIfUpdated()) return;
   const {versionCheckedAt = 0} = await chrome.storage.session.get('versionCheckedAt');
   if (Date.now() - versionCheckedAt < 10 * 60 * 1000) return;
   await chrome.storage.session.set({versionCheckedAt: Date.now()});
@@ -423,7 +429,7 @@ async function checkAppVersion() {
   } catch {}
 }
 checkAppVersion();
-chrome.alarms?.create('parcel-version', {periodInMinutes: 30});
+chrome.alarms?.create('parcel-version', {periodInMinutes: 1});
 chrome.alarms?.onAlarm.addListener(alarm => { if (alarm.name === 'parcel-version') checkAppVersion(); });
 
 chrome.runtime.onInstalled.addListener(async () => {

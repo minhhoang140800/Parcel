@@ -43,7 +43,6 @@ function button(text, action, primary) {
   const page = media?.page || '';
   let site = '';
   try { site = /^https?:/i.test(page) ? new URL(page).hostname : ''; } catch {}
-  $('site').textContent = site || 'this site';
   $('button').disabled = !site;
   const {hiddenSites = []} = await chrome.storage.local.get('hiddenSites');
   $('button').checked = !hiddenSites.includes(site);
