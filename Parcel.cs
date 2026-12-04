@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.7.4.0")]
+[assembly: System.Reflection.AssemblyVersion("1.7.5.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.7.4.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.7.5.0")]
 
 sealed class Job {
     public string Id {get;set;}
@@ -47,6 +47,8 @@ sealed class Job {
     public string Profile {get;set;}
     // Place in the user's queue (1 = next); 0 = not queued. The queue downloads one file at a time, in this order.
     public int QueuePos {get;set;}
+    // The .part file was written by several connections at once; only its map in Data\parts says which bytes are real.
+    public bool Split {get;set;}
 }
 
 sealed class Run {
@@ -557,7 +559,7 @@ sealed partial class Parcel : Form {
                 j.Status=finished?"Complete":r.Pause?"Paused":"Failed";j.Error=error;active.Remove(j.Id);
                 if(finished){j.Cookies=null;if(j.QueuePos>0){j.QueuePos=0;Renumber();}}
                 r.Clock.Stop();j.ElapsedSeconds=r.Clock.Elapsed.TotalSeconds;
-                if(r.Cancel&&!finished){jobs.Remove(j);if(r.ExactCleanup){DeleteQuietly(j.Path+".part");DeleteQuietly(j.Path+".part.map");}else DeletePartials(j);Log(j.Id,"Canceled");Save();Draw();return;}
+                if(r.Cancel&&!finished){jobs.Remove(j);if(r.ExactCleanup){DeleteQuietly(j.Path+".part");DeleteQuietly(MapPath(j));}else DeletePartials(j);Log(j.Id,"Canceled");Save();Draw();return;}
                 Log(j.Id,j.Status+" · "+j.Bytes+" bytes");
                 Save();Draw();if(finished)Notify(j);
             }));} catch(InvalidOperationException){}
@@ -603,10 +605,12 @@ sealed partial class Parcel : Form {
     void Transfer(Run r) {
         var j=r.Job;
         string partial=j.Path+".part";
-        // A file split over several connections keeps its progress map next to the .part file.
-        if(File.Exists(partial+".map")){
-            if(File.Exists(partial)&&!String.IsNullOrEmpty(j.Validator)){Segmented(r,null,null);return;}
-            DeleteQuietly(partial+".map");DeleteQuietly(partial);
+        // A file split over several connections resumes from its progress map. Without a usable map its .part
+        // has gaps, so the length of the file says nothing: start again from byte 0.
+        if(File.Exists(MapPath(j))&&File.Exists(partial)&&!String.IsNullOrEmpty(j.Validator)){Segmented(r,null,null);return;}
+        if(j.Split||File.Exists(MapPath(j))){
+            DeleteQuietly(MapPath(j));DeleteQuietly(partial);j.Split=false;
+            Log(j.Id,"No usable progress map for the split file; starting again");
         }
         long offset=File.Exists(partial)?new FileInfo(partial).Length:0;
         if(offset>0&&String.IsNullOrEmpty(j.Validator))throw new IOException("The server did not provide a resume validator. Add the URL again to restart.");
@@ -920,7 +924,7 @@ sealed partial class Parcel : Form {
             Log(id,"Chrome kept this download; removing Parcel's copy");
             j.Captured=false; // its temp file is removed exactly below, never by name prefix
             if(active.TryGetValue(id,out r)){r.Cancel=true;r.Pause=true;r.ExactCleanup=true;KillTree(r.Proc);}
-            else {DeleteQuietly(j.Path+".part");DeleteQuietly(j.Path+".part.map");jobs.Remove(j);changed=true;}
+            else {DeleteQuietly(j.Path+".part");DeleteQuietly(MapPath(j));jobs.Remove(j);changed=true;}
         }
         if(changed){Save();Draw();}
     }
@@ -938,7 +942,7 @@ sealed partial class Parcel : Form {
         return Regex.IsMatch(rest,@"^(f[\w-]*\d[\w-]*\.\w+(\.part(-Frag\d+)?)?|\w+\.(part(-Frag\d+)?|ytdl))$",RegexOptions.IgnoreCase);
     }
     static void DeletePartials(Job j){
-        DeleteQuietly(j.Path+".part.map");
+        DeleteQuietly(MapPath(j));
         try {
             var folder=Path.GetDirectoryName(j.Path);
             var stem=Path.GetFileNameWithoutExtension(j.Path);
@@ -1025,6 +1029,7 @@ sealed partial class Parcel : Form {
     // Every request asks for "from here to the end", so a piece can always grow back if a helper is refused.
     const long SplitMin=8L*1048576;   // smaller files keep one connection
     const long PieceMin=1L*1048576;   // a split leaves at least this much on each side
+    static string MapPath(Job j){return Path.Combine(Data,"parts",j.Id+".map");}
     sealed class Piece {public long Start,End,Pos;public bool Owned;}
     sealed class NoRangeException : IOException {public NoRangeException(string m):base(m){}}
     sealed class Split {
@@ -1083,16 +1088,18 @@ sealed partial class Parcel : Form {
     }
     void Segmented(Run r,HttpWebRequest firstRequest,HttpWebResponse firstResponse){
         var j=r.Job;
-        string partial=j.Path+".part",map=partial+".map";
+        string partial=j.Path+".part",map=MapPath(j);
+        Directory.CreateDirectory(Path.GetDirectoryName(map));
         var s=new Split();
         if(firstResponse!=null){
             s.Total=firstResponse.ContentLength;
             s.Pieces.Add(new Piece{Start=0,End=s.Total,Pos=0,Owned=true});
             using(new FileStream(partial,FileMode.Create,FileAccess.Write,FileShare.ReadWrite)){}
+            j.Split=true;
             Invoke(new Action(Save));
         } else if(!ReadMap(map,s)){
-            DeleteQuietly(map);
-            throw new IOException("The saved progress of this file is damaged. Remove it and add the URL again.");
+            DeleteQuietly(map);DeleteQuietly(partial);j.Split=false;
+            throw new IOException("The saved progress of this file was damaged and has been cleared. Resume to download it again from the start.");
         }
         WriteMap(map,s);
         Interlocked.Exchange(ref r.Total,s.Total);
@@ -1130,8 +1137,9 @@ sealed partial class Parcel : Form {
             if(e is NoRangeException&&done==0)throw new IOException("The server did not confirm the original file can be resumed. Add the new URL as a separate download.");
             throw new IOException(e==null?"Incomplete response. Resume to continue.":e.Message);
         }
-        DeleteQuietly(map);
+        // The map stays until the rename succeeds, so Resume can retry the rename without downloading again.
         File.Move(partial,j.Path);
+        DeleteQuietly(map);j.Split=false;
         Interlocked.Exchange(ref r.Total,done);
     }
     void Worker(Run r,Split s,string partial,string map,Piece piece,HttpWebRequest request,HttpWebResponse response,ManualResetEvent firstBytes){
@@ -1162,15 +1170,16 @@ sealed partial class Parcel : Form {
                         int count=stream.Read(buffer,0,buffer.Length);
                         long at;int take;
                         lock(s.Sync){at=piece.Pos;take=(int)Math.Max(0,Math.Min(count,piece.End-piece.Pos));}
-                        if(count<=0){if(take==0&&piece.Pos>=piece.End)break;throw new IOException("The connection closed early. Resume to continue.");}
+                        if(count<=0){bool over;lock(s.Sync){over=piece.Pos>=piece.End;if(over)piece.Owned=false;}if(over)break;throw new IOException("The connection closed early. Resume to continue.");}
                         if(take>0){
                             output.Position=at;output.Write(buffer,0,take);output.Flush();
                             lock(s.Sync)piece.Pos+=take;
                             Interlocked.Add(ref r.Bytes,take);
                             if(!firstBytes.WaitOne(0)){output.Flush(true);firstBytes.Set();}
                         }
-                        // Splits only ever shrink End, so reaching it means this piece is done.
-                        bool finished;lock(s.Sync)finished=piece.Pos>=piece.End;
+                        // Splits only ever shrink End, so reaching it means this piece is done. Release it in the same
+                        // step, so a refused neighbour is never merged into a piece nobody reads any more.
+                        bool finished;lock(s.Sync){finished=piece.Pos>=piece.End;if(finished)piece.Owned=false;}
                         if(finished)break;
                         if((DateTime.UtcNow-s.Saved).TotalSeconds>=1)WriteMap(map,s);
                     }
