@@ -215,7 +215,7 @@ sealed partial class Parcel {
                 break;
             }
             case "minsize":{int v;if(Int32.TryParse(Value(m,"value"),out v)){prefs.MinSizeMB=Math.Max(0,Math.Min(10000,v));SavePrefs();Draw();}break;}
-            case "connections":{int v;if(Int32.TryParse(Value(m,"value"),out v)){prefs.Connections=Math.Max(1,Math.Min(8,v));SavePrefs();Draw();}break;}
+            case "connections":{int v;if(Int32.TryParse(Value(m,"value"),out v)){prefs.Connections=Math.Max(1,Math.Min(64,v));SavePrefs();Draw();}break;}
             case "parallel":{int v;if(Int32.TryParse(Value(m,"value"),out v)){prefs.Parallel=Math.Max(1,Math.Min(5,v));SavePrefs();Draw();}break;}
             case "startup":SetStartup(Value(m,"value")=="True");Draw();break;
             case "notify":prefs.Quiet=Value(m,"value")!="True";SavePrefs();Draw();break;

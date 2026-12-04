@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.7.5.0")]
+[assembly: System.Reflection.AssemblyVersion("1.7.6.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.7.5.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.7.6.0")]
 
 sealed class Job {
     public string Id {get;set;}
@@ -68,6 +68,8 @@ sealed class Prefs {
     public int MinSizeMB {get;set;}
     // Connections per file for large files that allow byte ranges; 0 = default (4), 1 = one connection.
     public int Connections {get;set;}
+    // Servers that refused extra connections: how many they accepted. Raised again after a clean download.
+    public Dictionary<string,int> HostConnections {get;set;}
     public long HelperChecked {get;set;}
     public bool Quiet {get;set;}
     public Dictionary<string,ProfilePref> Profiles {get;set;}
@@ -98,7 +100,7 @@ sealed partial class Parcel : Form {
     string notificationPath;
     int ticks;
     bool IsActive(Job j){return j!=null&&active.ContainsKey(j.Id);}
-    int Connections(){return Math.Max(1,Math.Min(8,prefs.Connections<=0?4:prefs.Connections));}
+    int Connections(){return Math.Max(1,Math.Min(64,prefs.Connections<=0?4:prefs.Connections));}
     int Parallel(){return Math.Max(1,Math.Min(5,prefs.Parallel<=0?3:prefs.Parallel));}
     string DefaultFolder(){
         return !String.IsNullOrWhiteSpace(prefs.Folder)?prefs.Folder:Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Downloads");
@@ -146,7 +148,7 @@ sealed partial class Parcel : Form {
             AppDomain.CurrentDomain.UnhandledException+=(sender,e)=>Log("CRASH",Convert.ToString(e.ExceptionObject));
             Log("START","Parcel "+typeof(Parcel).Assembly.GetName().Version.ToString(3));
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
-            ServicePointManager.DefaultConnectionLimit = 64; // default is 2 per server, too few for split downloads
+            ServicePointManager.DefaultConnectionLimit = 1024; // default is 2 per server, too few for split downloads
             try {PrepareWebView();} catch(Exception e){Log("UI",e.ToString());}
             var window=new Parcel(args.Contains("--tray"));
             if(args.Contains("--updated")||args.Contains("--update-failed"))window.Shown+=(sender,e)=>window.ShowUpdateToast(args.Contains("--updated"));
@@ -1029,6 +1031,7 @@ sealed partial class Parcel : Form {
     // Every request asks for "from here to the end", so a piece can always grow back if a helper is refused.
     const long SplitMin=8L*1048576;   // smaller files keep one connection
     const long PieceMin=1L*1048576;   // a split leaves at least this much on each side
+    const int StallSeconds=10;        // a connection without data this long is reopened
     static string MapPath(Job j){return Path.Combine(Data,"parts",j.Id+".map");}
     sealed class Piece {public long Start,End,Pos;public bool Owned;}
     sealed class NoRangeException : IOException {public NoRangeException(string m):base(m){}}
@@ -1036,9 +1039,13 @@ sealed partial class Parcel : Form {
         public readonly object Sync=new object();
         public readonly List<Piece> Pieces=new List<Piece>();
         public readonly List<HttpWebRequest> Open=new List<HttpWebRequest>();
+        // When each open connection last received data; a connection silent for StallSeconds is dropped and reopened.
+        public readonly Dictionary<HttpWebRequest,DateTime> Seen=new Dictionary<HttpWebRequest,DateTime>();
         public long Total;
         public bool NoMoreSplits,Stop;
-        public int Failures;
+        public int Failures,MaxFailures=8;
+        // Connections receiving data right now, and how many were running when the server first refused one more.
+        public int Working,Refused;
         public Exception LastError;
         public DateTime Saved=DateTime.UtcNow;
     }
@@ -1104,7 +1111,12 @@ sealed partial class Parcel : Form {
         WriteMap(map,s);
         Interlocked.Exchange(ref r.Total,s.Total);
         Interlocked.Exchange(ref r.Bytes,s.Pieces.Sum(p=>p.Pos-p.Start));
-        int want=Connections();
+        string host="";
+        try {host=new Uri(j.Url).Host.ToLowerInvariant();} catch(Exception){}
+        int limit;
+        int want=prefs.HostConnections!=null&&prefs.HostConnections.TryGetValue(host,out limit)?Math.Max(1,Math.Min(Connections(),limit)):Connections();
+        s.MaxFailures=Math.Max(8,want*2);
+        if(want<Connections())Log(j.Id,host+" accepted only "+want+" connections last time");
         var threads=new List<Thread>();
         var firstBytes=new ManualResetEvent(firstResponse==null);
         Action<Piece,HttpWebRequest,HttpWebResponse> work=(start,req,ready)=>Worker(r,s,partial,map,start,req,ready,firstBytes);
@@ -1117,15 +1129,25 @@ sealed partial class Parcel : Form {
         for(int i=1;i<want;i++){
             while(!firstBytes.WaitOne(200)){if(r.Pause||!threads[0].IsAlive)break;}
             if(r.Pause||s.Stop)break;
-            if(i>1)Thread.Sleep(250);
+            if(i>1)Thread.Sleep(want>8?100:250);
             var t=new Thread(()=>work(null,null,null)){IsBackground=true};
             threads.Add(t);t.Start();
         }
-        // Pause must not wait for a slow read: close every open connection.
+        // Pause must not wait for a slow read: close every open connection. A connection that stops receiving
+        // is closed too; its piece goes back to the pool and is reopened from where it stopped.
         while(threads.Any(t=>t.IsAlive)){
             if(r.Pause){lock(s.Sync){s.Stop=true;foreach(var q in s.Open)try{q.Abort();}catch(Exception){}}}
+            else {
+                List<HttpWebRequest> stalled;
+                lock(s.Sync){
+                    stalled=s.Seen.Where(kv=>(DateTime.UtcNow-kv.Value).TotalSeconds>=StallSeconds).Select(kv=>kv.Key).ToList();
+                    foreach(var q in stalled)s.Seen.Remove(q);
+                }
+                foreach(var q in stalled){Log(j.Id,"Connection stalled for "+StallSeconds+" s; reopening");try{q.Abort();}catch(Exception){}}
+            }
             Thread.Sleep(150);
         }
+        RememberHost(host,want,s.Refused);
         WriteMap(map,s);
         if(r.Pause)throw new OperationCanceledException();
         long done;
@@ -1142,15 +1164,30 @@ sealed partial class Parcel : Form {
         DeleteQuietly(map);j.Split=false;
         Interlocked.Exchange(ref r.Total,done);
     }
+    // A server that refused extra connections gets that many next time. After a download without refusals the
+    // number doubles again, so a busy moment does not lower it for good.
+    void RememberHost(string host,int used,int refused){
+        if(host.Length==0)return;
+        try {Invoke(new Action(()=>{
+            if(prefs.HostConnections==null)prefs.HostConnections=new Dictionary<string,int>();
+            int known;
+            bool had=prefs.HostConnections.TryGetValue(host,out known);
+            if(refused>0)prefs.HostConnections[host]=refused;
+            else if(had){if(used*2>=Connections())prefs.HostConnections.Remove(host);else prefs.HostConnections[host]=used*2;}
+            else return;
+            SavePrefs();
+        }));} catch(Exception){}
+    }
     void Worker(Run r,Split s,string partial,string map,Piece piece,HttpWebRequest request,HttpWebResponse response,ManualResetEvent firstBytes){
         var j=r.Job;
         var buffer=new byte[256*1024];
-        bool startedFree=piece==null;
+        bool startedFree=piece==null,firstTry=true;
         while(!r.Pause){
             if(piece==null)piece=Claim(s);
             if(piece==null)return;
-            if(request!=null)lock(s.Sync)s.Open.Add(request);
+            if(request!=null)lock(s.Sync){s.Open.Add(request);s.Seen[request]=DateTime.UtcNow;}
             Stream stream=null;
+            bool working=false;
             long before;
             lock(s.Sync)before=piece.Pos;
             try {
@@ -1158,13 +1195,14 @@ sealed partial class Parcel : Form {
                     request=NewRequest(j);
                     request.AddRange(before);
                     request.Headers["If-Range"]=j.Validator;
-                    lock(s.Sync){if(s.Stop)return;s.Open.Add(request);}
+                    lock(s.Sync){if(s.Stop)return;s.Open.Add(request);s.Seen[request]=DateTime.UtcNow;}
                     response=(HttpWebResponse)request.GetResponse();
                     var match=Regex.Match(response.Headers["Content-Range"]??"",@"^bytes (\d+)-(\d+)/(\d+)$");
                     if(response.StatusCode!=HttpStatusCode.PartialContent||!match.Success||Int64.Parse(match.Groups[1].Value)!=before||Int64.Parse(match.Groups[3].Value)!=s.Total)
                         throw new NoRangeException("The server refused an extra connection (HTTP "+(int)response.StatusCode+").");
                 }
                 stream=response.GetResponseStream();
+                lock(s.Sync){s.Working++;working=true;}
                 using(var output=new FileStream(partial,FileMode.Open,FileAccess.Write,FileShare.ReadWrite,4096)){
                     while(!r.Pause){
                         int count=stream.Read(buffer,0,buffer.Length);
@@ -1173,7 +1211,7 @@ sealed partial class Parcel : Form {
                         if(count<=0){bool over;lock(s.Sync){over=piece.Pos>=piece.End;if(over)piece.Owned=false;}if(over)break;throw new IOException("The connection closed early. Resume to continue.");}
                         if(take>0){
                             output.Position=at;output.Write(buffer,0,take);output.Flush();
-                            lock(s.Sync)piece.Pos+=take;
+                            lock(s.Sync){piece.Pos+=take;if(s.Seen.ContainsKey(request))s.Seen[request]=DateTime.UtcNow;}
                             Interlocked.Add(ref r.Bytes,take);
                             if(!firstBytes.WaitOne(0)){output.Flush(true);firstBytes.Set();}
                         }
@@ -1195,21 +1233,25 @@ sealed partial class Parcel : Form {
                     if(refused){
                         // The server does not want another connection: give the bytes back to the piece in front.
                         s.NoMoreSplits=true;
+                        // Only a refusal while connections are being added says how many the server takes. A connection
+                        // reopened later can be refused while the server still counts the one just closed.
+                        if(startedFree&&firstTry){int ok=Math.Max(1,s.Working);s.Refused=s.Refused==0?ok:Math.Min(s.Refused,ok);}
                         var front=s.Pieces.FirstOrDefault(p=>p.End==piece.Start&&p.Owned);
                         if(front!=null&&piece.Pos==piece.Start){front.End=piece.End;s.Pieces.Remove(piece);}
                     }
-                    if(s.Failures>8)s.Stop=true;
+                    if(s.Failures>s.MaxFailures)s.Stop=true;
                 }
                 Log(j.Id,"Connection "+(refused?"refused":"failed")+" at "+before+": "+Redact(e.Message));
                 if(refused&&startedFree)return;
                 Thread.Sleep(1000);
             } finally {
                 // Abort first: closing an unfinished response would read the rest of the file to the end.
-                if(request!=null){lock(s.Sync)s.Open.Remove(request);try{request.Abort();}catch(Exception){}}
+                lock(s.Sync){if(working)s.Working--;if(request!=null){s.Open.Remove(request);s.Seen.Remove(request);}}
+                if(request!=null)try{request.Abort();}catch(Exception){}
                 if(stream!=null)try{stream.Close();}catch(Exception){}
                 if(response!=null)try{response.Close();}catch(Exception){}
             }
-            request=null;response=null;piece=null;
+            request=null;response=null;piece=null;firstTry=false;
         }
     }
 }
