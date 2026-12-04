@@ -206,11 +206,14 @@
     return {streams, page: {url: location.href}};
   }
 
-  function videoInRoot(root, x, y) {
+  // A shadow root's elementsFromPoint also lists hosts outside it, so nested web components point back at each other:
+  // remember every root already searched (Nexus Mods looped forever here).
+  function videoInRoot(root, x, y, seen = new Set()) {
+    seen.add(root);
     for (const element of root.elementsFromPoint(x, y)) {
       if (element instanceof HTMLVideoElement) return element;
-      if (element.shadowRoot && element.shadowRoot !== root) {
-        const inner = videoInRoot(element.shadowRoot, x, y);
+      if (element.shadowRoot && !seen.has(element.shadowRoot) && seen.size < 50) {
+        const inner = videoInRoot(element.shadowRoot, x, y, seen);
         if (inner) return inner;
       }
     }

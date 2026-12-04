@@ -1,4 +1,4 @@
-# Parcel 1.7.3 · Windows portable source build
+# Parcel 1.7.4 · Windows portable source build
 
 Giao diện mới (WebView2, nhúng sẵn trong Parcel.exe): tab theo Chrome profile, rê chuột vào icon file để Pause/Resume/Retry/mở thư mục, Settings dạng panel trượt (đóng bằng ×, Esc hoặc bấm ra ngoài). Mỗi profile có thư mục tải riêng, đổi tên bằng biểu tượng bút, tắt Parcel cho profile bằng dấu ×. Cần Microsoft Edge WebView2 Runtime (có sẵn trên Windows 10/11).
 
@@ -32,7 +32,7 @@ Nếu video báo **Failed**, đọc lỗi ngay dưới tên file hoặc chọn *
 
 ## Phạm vi bản này
 
-HTTP tải một kết nối/file và resume nếu máy chủ xác nhận byte range. Video dùng yt-dlp (tải 4 fragment song song cho HLS/DASH), ưu tiên H.264/AAC trong MP4 ở cùng độ phân giải. Chưa có chia đoạn đa kết nối cho HTTP, giới hạn tốc độ và lập lịch. Video DRM (Netflix, Disney+...) không tải được. Cookie lưu trong hàng đợi được mã hoá DPAPI theo tài khoản Windows và xoá khi tải xong. Biến môi trường `PARCEL_DATA` cho chạy một hồ sơ thử riêng (dữ liệu và hàng đợi tách khỏi bản đang dùng).
+HTTP resume nếu máy chủ xác nhận byte range. Video dùng yt-dlp (tải 4 fragment song song cho HLS/DASH), ưu tiên H.264/AAC trong MP4 ở cùng độ phân giải. File từ 8 MB trở lên tải bằng nhiều kết nối (Settings → Connections per file, mặc định 4) nếu máy chủ cho tải từng đoạn; máy chủ từ chối thì tự quay về 1 kết nối. Chưa có giới hạn tốc độ và lập lịch. Video DRM (Netflix, Disney+...) không tải được. Cookie lưu trong hàng đợi được mã hoá DPAPI theo tài khoản Windows và xoá khi tải xong. Biến môi trường `PARCEL_DATA` cho chạy một hồ sơ thử riêng (dữ liệu và hàng đợi tách khỏi bản đang dùng).
 
 ## Cập nhật qua GitHub
 

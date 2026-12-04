@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.7.3.0")]
+[assembly: System.Reflection.AssemblyVersion("1.7.4.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.7.3.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.7.4.0")]
 
 sealed class Job {
     public string Id {get;set;}
@@ -64,6 +64,8 @@ sealed class Prefs {
     public int Parallel {get;set;}
     // Chrome downloads smaller than this (MB) stay in Chrome; 0 = every size goes to Parcel.
     public int MinSizeMB {get;set;}
+    // Connections per file for large files that allow byte ranges; 0 = default (4), 1 = one connection.
+    public int Connections {get;set;}
     public long HelperChecked {get;set;}
     public bool Quiet {get;set;}
     public Dictionary<string,ProfilePref> Profiles {get;set;}
@@ -94,6 +96,7 @@ sealed partial class Parcel : Form {
     string notificationPath;
     int ticks;
     bool IsActive(Job j){return j!=null&&active.ContainsKey(j.Id);}
+    int Connections(){return Math.Max(1,Math.Min(8,prefs.Connections<=0?4:prefs.Connections));}
     int Parallel(){return Math.Max(1,Math.Min(5,prefs.Parallel<=0?3:prefs.Parallel));}
     string DefaultFolder(){
         return !String.IsNullOrWhiteSpace(prefs.Folder)?prefs.Folder:Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Downloads");
@@ -141,6 +144,7 @@ sealed partial class Parcel : Form {
             AppDomain.CurrentDomain.UnhandledException+=(sender,e)=>Log("CRASH",Convert.ToString(e.ExceptionObject));
             Log("START","Parcel "+typeof(Parcel).Assembly.GetName().Version.ToString(3));
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
+            ServicePointManager.DefaultConnectionLimit = 64; // default is 2 per server, too few for split downloads
             try {PrepareWebView();} catch(Exception e){Log("UI",e.ToString());}
             var window=new Parcel(args.Contains("--tray"));
             if(args.Contains("--updated")||args.Contains("--update-failed"))window.Shown+=(sender,e)=>window.ShowUpdateToast(args.Contains("--updated"));
@@ -553,7 +557,7 @@ sealed partial class Parcel : Form {
                 j.Status=finished?"Complete":r.Pause?"Paused":"Failed";j.Error=error;active.Remove(j.Id);
                 if(finished){j.Cookies=null;if(j.QueuePos>0){j.QueuePos=0;Renumber();}}
                 r.Clock.Stop();j.ElapsedSeconds=r.Clock.Elapsed.TotalSeconds;
-                if(r.Cancel&&!finished){jobs.Remove(j);if(r.ExactCleanup)DeleteQuietly(j.Path+".part");else DeletePartials(j);Log(j.Id,"Canceled");Save();Draw();return;}
+                if(r.Cancel&&!finished){jobs.Remove(j);if(r.ExactCleanup){DeleteQuietly(j.Path+".part");DeleteQuietly(j.Path+".part.map");}else DeletePartials(j);Log(j.Id,"Canceled");Save();Draw();return;}
                 Log(j.Id,j.Status+" · "+j.Bytes+" bytes");
                 Save();Draw();if(finished)Notify(j);
             }));} catch(InvalidOperationException){}
@@ -585,11 +589,7 @@ sealed partial class Parcel : Form {
         return jar;
     }
     const string BrowserAgent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-    void Transfer(Run r) {
-        var j=r.Job;
-        string partial=j.Path+".part";
-        long offset=File.Exists(partial)?new FileInfo(partial).Length:0;
-        if(offset>0&&String.IsNullOrEmpty(j.Validator))throw new IOException("The server did not provide a resume validator. Add the URL again to restart.");
+    HttpWebRequest NewRequest(Job j){
         var request=(HttpWebRequest)WebRequest.Create(j.Url);
         request.Timeout=20000;request.ReadWriteTimeout=30000;
         request.AutomaticDecompression=DecompressionMethods.None;
@@ -598,6 +598,19 @@ sealed partial class Parcel : Form {
         if(j.Origin!=null)request.Headers["Origin"]=j.Origin;
         request.UserAgent=String.IsNullOrEmpty(j.Agent)?BrowserAgent:j.Agent;
         request.CookieContainer=CookieJar(Unprotect(j.Cookies))??new CookieContainer();
+        return request;
+    }
+    void Transfer(Run r) {
+        var j=r.Job;
+        string partial=j.Path+".part";
+        // A file split over several connections keeps its progress map next to the .part file.
+        if(File.Exists(partial+".map")){
+            if(File.Exists(partial)&&!String.IsNullOrEmpty(j.Validator)){Segmented(r,null,null);return;}
+            DeleteQuietly(partial+".map");DeleteQuietly(partial);
+        }
+        long offset=File.Exists(partial)?new FileInfo(partial).Length:0;
+        if(offset>0&&String.IsNullOrEmpty(j.Validator))throw new IOException("The server did not provide a resume validator. Add the URL again to restart.");
+        var request=NewRequest(j);
         if(offset>0){request.AddRange(offset);request.Headers["If-Range"]=j.Validator;}
         using(var response=(HttpWebResponse)request.GetResponse()){
             Log(j.Id,"HTTP "+(int)response.StatusCode+" · offset "+offset+" · length "+response.ContentLength);
@@ -617,6 +630,13 @@ sealed partial class Parcel : Form {
                     throw new IOException("The remote file has changed. Add it as a new download.");
             }
             if(offset==0)j.Validator=!String.IsNullOrEmpty(etag)&&!etag.StartsWith("W/")?etag:response.Headers["Last-Modified"];
+            // Large files on servers that accept byte ranges are split over several connections.
+            if(offset==0&&Connections()>1&&response.StatusCode==HttpStatusCode.OK&&response.ContentLength>=SplitMin&&!String.IsNullOrEmpty(j.Validator)
+                &&String.Equals((response.Headers["Accept-Ranges"]??"").Trim(),"bytes",StringComparison.OrdinalIgnoreCase)){
+                Log(j.Id,"Splitting over up to "+Connections()+" connections");
+                Segmented(r,request,response);
+                return;
+            }
             Interlocked.Exchange(ref r.Bytes,offset);
             using(var stream=response.GetResponseStream())
             using(var output=new FileStream(partial,offset==0?FileMode.Create:FileMode.Open,FileAccess.Write,FileShare.Read,256*1024)){
@@ -900,7 +920,7 @@ sealed partial class Parcel : Form {
             Log(id,"Chrome kept this download; removing Parcel's copy");
             j.Captured=false; // its temp file is removed exactly below, never by name prefix
             if(active.TryGetValue(id,out r)){r.Cancel=true;r.Pause=true;r.ExactCleanup=true;KillTree(r.Proc);}
-            else {DeleteQuietly(j.Path+".part");jobs.Remove(j);changed=true;}
+            else {DeleteQuietly(j.Path+".part");DeleteQuietly(j.Path+".part.map");jobs.Remove(j);changed=true;}
         }
         if(changed){Save();Draw();}
     }
@@ -918,6 +938,7 @@ sealed partial class Parcel : Form {
         return Regex.IsMatch(rest,@"^(f[\w-]*\d[\w-]*\.\w+(\.part(-Frag\d+)?)?|\w+\.(part(-Frag\d+)?|ytdl))$",RegexOptions.IgnoreCase);
     }
     static void DeletePartials(Job j){
+        DeleteQuietly(j.Path+".part.map");
         try {
             var folder=Path.GetDirectoryName(j.Path);
             var stem=Path.GetFileNameWithoutExtension(j.Path);
@@ -997,4 +1018,189 @@ sealed partial class Parcel : Form {
         return ids;
     }
 
+
+    // ---- One file over several connections (like IDM) ----
+    // The first connection starts at byte 0 and keeps going. Each extra connection takes the second half of the
+    // biggest piece still being downloaded, so pieces never overlap and a slow piece gets help near the end.
+    // Every request asks for "from here to the end", so a piece can always grow back if a helper is refused.
+    const long SplitMin=8L*1048576;   // smaller files keep one connection
+    const long PieceMin=1L*1048576;   // a split leaves at least this much on each side
+    sealed class Piece {public long Start,End,Pos;public bool Owned;}
+    sealed class NoRangeException : IOException {public NoRangeException(string m):base(m){}}
+    sealed class Split {
+        public readonly object Sync=new object();
+        public readonly List<Piece> Pieces=new List<Piece>();
+        public readonly List<HttpWebRequest> Open=new List<HttpWebRequest>();
+        public long Total;
+        public bool NoMoreSplits,Stop;
+        public int Failures;
+        public Exception LastError;
+        public DateTime Saved=DateTime.UtcNow;
+    }
+    static void WriteMap(string map,Split s){
+        var text=new StringBuilder();
+        lock(s.Sync){
+            text.Append(s.Total).Append('\n');
+            foreach(var p in s.Pieces)text.Append(p.Start).Append(' ').Append(p.End).Append(' ').Append(p.Pos).Append('\n');
+            s.Saved=DateTime.UtcNow;
+        }
+        try {
+            File.WriteAllText(map+".tmp",text.ToString());
+            if(File.Exists(map))File.Replace(map+".tmp",map,null);else File.Move(map+".tmp",map);
+        } catch(Exception){}
+    }
+    static bool ReadMap(string map,Split s){
+        try {
+            var lines=File.ReadAllLines(map).Where(l=>l.Trim().Length>0).ToArray();
+            s.Total=Int64.Parse(lines[0].Trim());
+            foreach(var line in lines.Skip(1)){
+                var f=line.Trim().Split(' ');
+                var p=new Piece{Start=Int64.Parse(f[0]),End=Int64.Parse(f[1]),Pos=Int64.Parse(f[2])};
+                if(p.Start<0||p.Pos<p.Start||p.Pos>p.End||p.End>s.Total)return false;
+                s.Pieces.Add(p);
+            }
+            // The pieces must cover the file exactly once.
+            long at=0;
+            foreach(var p in s.Pieces.OrderBy(x=>x.Start)){if(p.Start!=at)return false;at=p.End;}
+            return at==s.Total&&s.Total>0;
+        } catch(Exception){return false;}
+    }
+    // Gives a free piece to a connection: one left by a failed connection first, otherwise half of the biggest one.
+    static Piece Claim(Split s){
+        lock(s.Sync){
+            if(s.Stop)return null;
+            var free=s.Pieces.FirstOrDefault(p=>!p.Owned&&p.Pos<p.End);
+            if(free!=null){free.Owned=true;return free;}
+            if(s.NoMoreSplits)return null;
+            var big=s.Pieces.Where(p=>p.Owned&&p.End-p.Pos>=2*PieceMin).OrderByDescending(p=>p.End-p.Pos).FirstOrDefault();
+            if(big==null)return null;
+            long mid=big.Pos+(big.End-big.Pos)/2;
+            var piece=new Piece{Start=mid,End=big.End,Pos=mid,Owned=true};
+            big.End=mid;
+            s.Pieces.Add(piece);
+            return piece;
+        }
+    }
+    void Segmented(Run r,HttpWebRequest firstRequest,HttpWebResponse firstResponse){
+        var j=r.Job;
+        string partial=j.Path+".part",map=partial+".map";
+        var s=new Split();
+        if(firstResponse!=null){
+            s.Total=firstResponse.ContentLength;
+            s.Pieces.Add(new Piece{Start=0,End=s.Total,Pos=0,Owned=true});
+            using(new FileStream(partial,FileMode.Create,FileAccess.Write,FileShare.ReadWrite)){}
+            Invoke(new Action(Save));
+        } else if(!ReadMap(map,s)){
+            DeleteQuietly(map);
+            throw new IOException("The saved progress of this file is damaged. Remove it and add the URL again.");
+        }
+        WriteMap(map,s);
+        Interlocked.Exchange(ref r.Total,s.Total);
+        Interlocked.Exchange(ref r.Bytes,s.Pieces.Sum(p=>p.Pos-p.Start));
+        int want=Connections();
+        var threads=new List<Thread>();
+        var firstBytes=new ManualResetEvent(firstResponse==null);
+        Action<Piece,HttpWebRequest,HttpWebResponse> work=(start,req,ready)=>Worker(r,s,partial,map,start,req,ready,firstBytes);
+        if(firstResponse!=null){
+            var first=s.Pieces[0];
+            threads.Add(new Thread(()=>work(first,firstRequest,firstResponse)){IsBackground=true});
+        } else threads.Add(new Thread(()=>work(null,null,null)){IsBackground=true});
+        threads[0].Start();
+        // Extra connections join once the first bytes are on disk (Chrome waits for them before letting go).
+        for(int i=1;i<want;i++){
+            while(!firstBytes.WaitOne(200)){if(r.Pause||!threads[0].IsAlive)break;}
+            if(r.Pause||s.Stop)break;
+            if(i>1)Thread.Sleep(250);
+            var t=new Thread(()=>work(null,null,null)){IsBackground=true};
+            threads.Add(t);t.Start();
+        }
+        // Pause must not wait for a slow read: close every open connection.
+        while(threads.Any(t=>t.IsAlive)){
+            if(r.Pause){lock(s.Sync){s.Stop=true;foreach(var q in s.Open)try{q.Abort();}catch(Exception){}}}
+            Thread.Sleep(150);
+        }
+        WriteMap(map,s);
+        if(r.Pause)throw new OperationCanceledException();
+        long done;
+        bool complete;
+        lock(s.Sync){done=s.Pieces.Sum(p=>p.Pos-p.Start);complete=s.Pieces.All(p=>p.Pos>=p.End);}
+        Interlocked.Exchange(ref r.Bytes,done);
+        if(!complete||done!=s.Total){
+            var e=s.LastError;
+            if(e is NoRangeException&&done==0)throw new IOException("The server did not confirm the original file can be resumed. Add the new URL as a separate download.");
+            throw new IOException(e==null?"Incomplete response. Resume to continue.":e.Message);
+        }
+        DeleteQuietly(map);
+        File.Move(partial,j.Path);
+        Interlocked.Exchange(ref r.Total,done);
+    }
+    void Worker(Run r,Split s,string partial,string map,Piece piece,HttpWebRequest request,HttpWebResponse response,ManualResetEvent firstBytes){
+        var j=r.Job;
+        var buffer=new byte[256*1024];
+        bool startedFree=piece==null;
+        while(!r.Pause){
+            if(piece==null)piece=Claim(s);
+            if(piece==null)return;
+            if(request!=null)lock(s.Sync)s.Open.Add(request);
+            Stream stream=null;
+            long before;
+            lock(s.Sync)before=piece.Pos;
+            try {
+                if(response==null){
+                    request=NewRequest(j);
+                    request.AddRange(before);
+                    request.Headers["If-Range"]=j.Validator;
+                    lock(s.Sync){if(s.Stop)return;s.Open.Add(request);}
+                    response=(HttpWebResponse)request.GetResponse();
+                    var match=Regex.Match(response.Headers["Content-Range"]??"",@"^bytes (\d+)-(\d+)/(\d+)$");
+                    if(response.StatusCode!=HttpStatusCode.PartialContent||!match.Success||Int64.Parse(match.Groups[1].Value)!=before||Int64.Parse(match.Groups[3].Value)!=s.Total)
+                        throw new NoRangeException("The server refused an extra connection (HTTP "+(int)response.StatusCode+").");
+                }
+                stream=response.GetResponseStream();
+                using(var output=new FileStream(partial,FileMode.Open,FileAccess.Write,FileShare.ReadWrite,4096)){
+                    while(!r.Pause){
+                        int count=stream.Read(buffer,0,buffer.Length);
+                        long at;int take;
+                        lock(s.Sync){at=piece.Pos;take=(int)Math.Max(0,Math.Min(count,piece.End-piece.Pos));}
+                        if(count<=0){if(take==0&&piece.Pos>=piece.End)break;throw new IOException("The connection closed early. Resume to continue.");}
+                        if(take>0){
+                            output.Position=at;output.Write(buffer,0,take);output.Flush();
+                            lock(s.Sync)piece.Pos+=take;
+                            Interlocked.Add(ref r.Bytes,take);
+                            if(!firstBytes.WaitOne(0)){output.Flush(true);firstBytes.Set();}
+                        }
+                        // Splits only ever shrink End, so reaching it means this piece is done.
+                        bool finished;lock(s.Sync)finished=piece.Pos>=piece.End;
+                        if(finished)break;
+                        if((DateTime.UtcNow-s.Saved).TotalSeconds>=1)WriteMap(map,s);
+                    }
+                }
+                if(r.Pause)return;
+            } catch(Exception e){
+                if(r.Pause)return;
+                bool refused=e is NoRangeException||(piece.Pos==before&&e is WebException&&((WebException)e).Response!=null);
+                lock(s.Sync){
+                    piece.Owned=false;
+                    s.Failures++;
+                    s.LastError=e;
+                    if(refused){
+                        // The server does not want another connection: give the bytes back to the piece in front.
+                        s.NoMoreSplits=true;
+                        var front=s.Pieces.FirstOrDefault(p=>p.End==piece.Start&&p.Owned);
+                        if(front!=null&&piece.Pos==piece.Start){front.End=piece.End;s.Pieces.Remove(piece);}
+                    }
+                    if(s.Failures>8)s.Stop=true;
+                }
+                Log(j.Id,"Connection "+(refused?"refused":"failed")+" at "+before+": "+Redact(e.Message));
+                if(refused&&startedFree)return;
+                Thread.Sleep(1000);
+            } finally {
+                // Abort first: closing an unfinished response would read the rest of the file to the end.
+                if(request!=null){lock(s.Sync)s.Open.Remove(request);try{request.Abort();}catch(Exception){}}
+                if(stream!=null)try{stream.Close();}catch(Exception){}
+                if(response!=null)try{response.Close();}catch(Exception){}
+            }
+            request=null;response=null;piece=null;
+        }
+    }
 }
