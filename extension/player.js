@@ -40,6 +40,20 @@
   window.__parcelPlayer = true;
   let profileOff = false;
   try { chrome.runtime.sendMessage({op:'state'}).then(r => { profileOff = r?.off === true; }, () => {}); } catch {}
+  // Magnet, eD2k, FTP and Thunder links open in Parcel instead of asking for another app (only while Chrome downloads go to Parcel).
+  const PEER_LINK = /^(magnet:\?|ed2k:\/\/|s?ftp:\/\/|thunder:\/\/|flashget:\/\/|qqdl:\/\/)/i;
+  let captureOn = true;
+  try {
+    chrome.storage.local.get('capture').then(v => { captureOn = v.capture !== false; }).catch(() => {});
+    chrome.storage.onChanged.addListener((change, area) => { if (area === 'local' && change.capture) captureOn = change.capture.newValue !== false; });
+  } catch {}
+  document.addEventListener('click', e => {
+    if (profileOff || !captureOn || e.button !== 0 || e.defaultPrevented) return;
+    const a = e.composedPath().find(n => n.tagName === 'A' && n.href);
+    if (!a || !PEER_LINK.test(a.href) || !alive()) return;
+    e.preventDefault(); e.stopPropagation();
+    chrome.runtime.sendMessage({op:'link', url:a.href}).then(r => { if (r?.ok) parcelFly(a.getBoundingClientRect(), a.textContent.trim().slice(0, 80) || 'Download'); }, () => {});
+  }, true);
   window.__parcelFly = (...args) => parcelFly(...args); // lets the worker and tests reuse the effect in this isolated world
   const alive = () => { try { return !!chrome.runtime?.id; } catch { return false; } };
   let video, hideTimer, updateFrame, shadowVideos = [], shadowScan = 0, hiddenHere = false;

@@ -183,8 +183,16 @@ legend{padding:0 8px 0 0;font-size:12px;font-weight:700;color:var(--muted)}
 <dialog id="add-dialog">
   <form id="add-form" method="dialog">
     <div class="dialog-head"><h2>Add links</h2><button type="button" class="square ghost" data-close aria-label="Close">×</button></div>
-    <div class="dialog-body"><textarea id="urls" placeholder="https://example.com/file.zip&#10;One link per line. Video pages work too." spellcheck="false"></textarea></div>
+    <div class="dialog-body"><textarea id="urls" placeholder="https://example.com/file.zip&#10;One link per line. Video pages, FTP, magnet, .torrent, eD2k and Thunder links work too." spellcheck="false"></textarea></div>
     <div class="dialog-actions"><button type="button" data-close>Cancel</button><button type="submit" class="primary">Add</button></div>
+  </form>
+</dialog>
+
+<dialog id="relink-dialog">
+  <form id="relink-form" method="dialog">
+    <div class="dialog-head"><h2>Change link</h2><button type="button" class="square ghost" data-close aria-label="Close">×</button></div>
+    <div class="dialog-body"><p class="hint" style="margin:0 0 10px">Paste a fresh link to the same file. The part already downloaded is kept.</p><textarea id="relink-url" style="min-height:70px" placeholder="https://example.com/file.zip" spellcheck="false"></textarea></div>
+    <div class="dialog-actions"><button type="button" data-close>Cancel</button><button type="submit" class="primary">Continue download</button></div>
   </form>
 </dialog>
 
@@ -194,7 +202,7 @@ legend{padding:0 8px 0 0;font-size:12px;font-weight:700;color:var(--muted)}
     <fieldset><legend>Downloads</legend>
       <div class="setting"><span>Minimum file size</span><select id="minsize"><option value="0">Any size</option><option value="1">1 MB</option><option value="5">5 MB</option><option value="10">10 MB</option><option value="20">20 MB</option><option value="50">50 MB</option><option value="100">100 MB</option></select></div>
       <div class="setting"><span>Downloads at the same time</span><select id="parallel"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></div>
-      <div class="setting"><span>Connections per file</span><select id="connections"><option value="1">1</option><option value="2">2</option><option value="4">4</option><option value="8">8</option><option value="16">16</option><option value="32">32</option><option value="64">64</option></select></div>
+      <div class="setting"><span>Connections per file</span><select id="connections"><option value="0">Auto</option><option value="1">1</option><option value="2">2</option><option value="4">4</option><option value="8">8</option><option value="16">16</option><option value="32">32</option><option value="64">64</option></select></div>
     </fieldset>
     <fieldset><legend>Chrome profiles</legend>
       <div id="cards" style="display:grid;gap:10px"></div>
@@ -424,7 +432,7 @@ function renderSettings(){
   const s = state.settings || {};
   $('parallel').value = String(s.parallel || 3);
   $('minsize').value = String(s.minSize || 0);
-  $('connections').value = String(s.connections || 4);
+  $('connections').value = String(s.connections ?? 0);
   $('startup').checked = !!s.startup;
   $('notify').checked = !!s.notify;
   $('version').textContent = state.version || '';
@@ -472,6 +480,7 @@ function rename(card, p){
 }
 function openSettings(){ const d = $('settings-dialog'); if (!d.open) d.showModal(); renderSettings(); }
 function openAdd(text = ''){ $('urls').value = text; $('add-dialog').showModal(); $('urls').focus(); }
+function openRelink(id){ const d = $('relink-dialog'); d.dataset.id = id; $('relink-url').value = ''; d.showModal(); $('relink-url').focus(); }
 function closeMenu(){ $('menu').hidden = true; }
 function openMenu(id, anchor, x, y){
   const job = state.jobs.find(j => j.id === id);
@@ -488,6 +497,7 @@ function openMenu(id, anchor, x, y){
     if (job.canOpen) add('Copy file', () => send('copy', {ids:group}));
     add('Copy download address', () => send('copyAddress', {id}));
     if (job.hasPage) add('Open source page', () => send('openPage', {id}));
+    if (job.canRelink) add('Change link…', () => openRelink(id));
   } else {
     add('Copy files', () => send('copy', {ids:group}));
     add('Pause', () => send('pause', {ids:group}));
@@ -538,6 +548,7 @@ document.querySelectorAll('[data-bulk]').forEach(b => b.onclick = () => { send(b
 document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => b.closest('dialog').close());
 document.querySelectorAll('dialog').forEach(d => d.addEventListener('click', e => { if (e.target === d) d.close(); }));
 $('add-form').onsubmit = () => { const t = $('urls').value.trim(); if (t) send('add', {text:t}); };
+$('relink-form').onsubmit = () => { const t = $('relink-url').value.trim(); if (t) send('relink', {id:$('relink-dialog').dataset.id, url:t}); };
 $('parallel').onchange = e => send('parallel', {value:e.target.value});
 $('minsize').onchange = e => send('minsize', {value:e.target.value});
 $('connections').onchange = e => send('connections', {value:e.target.value});
@@ -561,7 +572,7 @@ document.addEventListener('keydown', e => {
 document.addEventListener('paste', e => {
   if (typing()) return;
   const text = e.clipboardData.getData('text');
-  if (/https?:\/\//i.test(text)){ e.preventDefault(); send('add', {text}); }
+  if (/(https?|s?ftp|thunder|flashget|qqdl|ed2k):\/\/|magnet:\?/i.test(text)){ e.preventDefault(); send('add', {text}); }
 });
 const app = $('app');
 document.addEventListener('dragover', e => { e.preventDefault(); app.classList.add('drop'); });

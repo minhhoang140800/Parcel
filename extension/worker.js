@@ -1,5 +1,7 @@
 const host = 'com.parcel.downloads';
 const http = value => /^https?:\/\//i.test(value || '');
+// Links Parcel hands to its torrent, FTP and eD2k helpers (Thunder, FlashGet and QQ links are unwrapped by Parcel).
+const peer = value => /^(magnet:\?|ed2k:\/\/|s?ftp:\/\/|thunder:\/\/|flashget:\/\/|qqdl:\/\/)/i.test(value || '');
 const youtube = value => {
   try { return /(^|\.)youtube(?:-nocookie)?\.com$|^youtu\.be$/i.test(new URL(value).hostname); }
   catch { return false; }
@@ -46,7 +48,7 @@ function cleanTitle(title) {
 
 // context = the Referer and Origin Chrome itself sent when the player loaded this address (see onSendHeaders).
 async function send(url, name, page, video = false, height = 0, extra = [], context = {}, capture = false) {
-  if (!http(url)) throw new Error('This address cannot be downloaded.');
+  if (!http(url) && !peer(url)) throw new Error('This address cannot be downloaded.');
   const {folder = ''} = await chrome.storage.local.get('folder');
   const cookies = youtube(url) ? '' : await cookiesFor([url, page, context.referer, ...extra]);
   const duration = Number.isFinite(context.duration) && context.duration > 0 ? Math.round(context.duration) : 0;
@@ -569,6 +571,12 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
     const framePage = sender.tab ? (sender.url || topPage) : topPage;
     // Streams keep the Referer/Origin Chrome sent for them; the popup works on the active tab.
     const tabId = sender.tab ? sender.tab.id : (await chrome.tabs.query({active:true, currentWindow:true}).catch(() => []))[0]?.id;
+    if (msg.op === 'link') {
+      const {capture = true} = await chrome.storage.local.get('capture');
+      if (!capture) throw new Error('Sending downloads to Parcel is turned off.');
+      if (!peer(msg.url)) throw new Error('Unsupported link.');
+      return send(msg.url, '', topPage);
+    }
     if (msg.op === 'formats') {
       if (!http(msg.url)) throw new Error('Invalid video address.');
       const page = msg.kind === 'stream' ? framePage : topPage;

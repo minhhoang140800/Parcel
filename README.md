@@ -1,4 +1,4 @@
-# Parcel 1.7.6 · Windows portable source build
+# Parcel 1.7.7 · Windows portable source build
 
 Giao diện mới (WebView2, nhúng sẵn trong Parcel.exe): tab theo Chrome profile, rê chuột vào icon file để Pause/Resume/Retry/mở thư mục, Settings dạng panel trượt (đóng bằng ×, Esc hoặc bấm ra ngoài). Mỗi profile có thư mục tải riêng, đổi tên bằng biểu tượng bút, tắt Parcel cho profile bằng dấu ×. Cần Microsoft Edge WebView2 Runtime (có sẵn trên Windows 10/11).
 
@@ -32,7 +32,7 @@ Nếu video báo **Failed**, đọc lỗi ngay dưới tên file hoặc chọn *
 
 ## Phạm vi bản này
 
-HTTP resume nếu máy chủ xác nhận byte range. Video dùng yt-dlp (tải 4 fragment song song cho HLS/DASH), ưu tiên H.264/AAC trong MP4 ở cùng độ phân giải. File từ 8 MB trở lên tải bằng nhiều kết nối (Settings → Connections per file, mặc định 4, tối đa 64) nếu máy chủ cho tải từng đoạn; máy chủ từ chối thì tự quay về 1 kết nối. Chưa có giới hạn tốc độ và lập lịch. Video DRM (Netflix, Disney+...) không tải được. Cookie lưu trong hàng đợi được mã hoá DPAPI theo tài khoản Windows và xoá khi tải xong. Biến môi trường `PARCEL_DATA` cho chạy một hồ sơ thử riêng (dữ liệu và hàng đợi tách khỏi bản đang dùng).
+HTTP resume nếu máy chủ xác nhận byte range. **Connections per file** mặc định **Auto**: bắt đầu 4 kết nối (hoặc số tốt nhất lần trước của trang đó), tốc độ ổn định thì thêm 4 (trên 16 thì thêm 8); nhanh thêm từ 10% thì giữ và thử tiếp, dưới 3% thì đóng bớt về số cũ. Link hết hạn giữa chừng: chuột phải → **Change link**, dán link mới cùng file (cùng dung lượng) để tải tiếp phần còn lại. Link bị từ chối (401/403/404/410/451) hoặc bị Cloudflare chặn thì dừng ngay và báo rõ. **Magnet, .torrent, FTP** tải bằng aria2; **eD2k** tải bằng Kelpie; link **Thunder/FlashGet/QQ** tự giải mã. aria2 và Kelpie tự tải (kiểm SHA-256) ở lần đầu dùng loại link đó. Torrent tải xong là dừng, không seed. Bấm link magnet/eD2k/FTP/Thunder trên trang web sẽ gửi thẳng sang Parcel khi bật **Send file downloads to Parcel**. Video dùng yt-dlp (tải 4 fragment song song cho HLS/DASH), ưu tiên H.264/AAC trong MP4 ở cùng độ phân giải. File từ 8 MB trở lên tải bằng nhiều kết nối (Settings → Connections per file, mặc định 4, tối đa 64) nếu máy chủ cho tải từng đoạn; máy chủ từ chối thì tự quay về 1 kết nối. Chưa có giới hạn tốc độ và lập lịch. Video DRM (Netflix, Disney+...) không tải được. Cookie lưu trong hàng đợi được mã hoá DPAPI theo tài khoản Windows và xoá khi tải xong. Biến môi trường `PARCEL_DATA` cho chạy một hồ sơ thử riêng (dữ liệu và hàng đợi tách khỏi bản đang dùng).
 
 ## Cập nhật qua GitHub
 

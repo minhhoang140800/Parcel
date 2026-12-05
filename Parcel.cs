@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.7.6.0")]
+[assembly: System.Reflection.AssemblyVersion("1.7.7.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.7.6.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.7.7.0")]
 
 sealed class Job {
     public string Id {get;set;}
@@ -49,6 +49,11 @@ sealed class Job {
     public int QueuePos {get;set;}
     // The .part file was written by several connections at once; only its map in Data\parts says which bytes are real.
     public bool Split {get;set;}
+    // "bt" (torrent or magnet), "ftp" or "ed2k"; empty for web downloads and videos.
+    public string Kind {get;set;}
+    // The user gave a fresh link for this unfinished file. Bytes already received are kept when the new link
+    // serves a file of the same size, so the old ETag is not asked for.
+    public bool Relinked {get;set;}
 }
 
 sealed class Run {
@@ -59,6 +64,10 @@ sealed class Run {
     public Process Proc;
     // Cancelled because Chrome took the download back: remove only this job's own .part file.
     public bool ExactCleanup;
+    // Short state shown under the name while no bytes arrive yet (helper download, peers, sources).
+    public volatile string Note;
+    // Paused only to take a new link: queue it again once it has stopped.
+    public bool ResumeAfter;
 }
 
 sealed class Prefs {
@@ -70,6 +79,10 @@ sealed class Prefs {
     public int Connections {get;set;}
     // Servers that refused extra connections: how many they accepted. Raised again after a clean download.
     public Dictionary<string,int> HostConnections {get;set;}
+    // Auto mode: the number of connections that last gave the best speed on each server.
+    public Dictionary<string,int> HostBest {get;set;}
+    // Set once Auto became the default, so a number chosen before 1.7.7 switches to Auto one time only.
+    public bool AutoDefault {get;set;}
     public long HelperChecked {get;set;}
     public bool Quiet {get;set;}
     public Dictionary<string,ProfilePref> Profiles {get;set;}
@@ -100,7 +113,9 @@ sealed partial class Parcel : Form {
     string notificationPath;
     int ticks;
     bool IsActive(Job j){return j!=null&&active.ContainsKey(j.Id);}
-    int Connections(){return Math.Max(1,Math.Min(64,prefs.Connections<=0?4:prefs.Connections));}
+    // 0 = Auto: start from what worked on the server last time and add connections while the speed keeps rising.
+    bool AutoConnections(){return prefs.Connections<=0;}
+    int Connections(){return AutoConnections()?64:Math.Max(1,Math.Min(64,prefs.Connections));}
     int Parallel(){return Math.Max(1,Math.Min(5,prefs.Parallel<=0?3:prefs.Parallel));}
     string DefaultFolder(){
         return !String.IsNullOrWhiteSpace(prefs.Folder)?prefs.Folder:Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Downloads");
@@ -108,6 +123,7 @@ sealed partial class Parcel : Form {
     void LoadPrefs(){
         try {string path=Path.Combine(Data,"settings.json");if(File.Exists(path))prefs=Json.Deserialize<Prefs>(File.ReadAllText(path))??new Prefs();}
         catch(Exception e){Log("SETTINGS",e.Message);}
+        if(!prefs.AutoDefault){prefs.AutoDefault=true;prefs.Connections=0;SavePrefs();}
     }
     void SavePrefs(){
         try {File.WriteAllText(Path.Combine(Data,"settings.json"),Json.Serialize(prefs));}catch(Exception e){Log("SETTINGS",e.Message);}
@@ -182,7 +198,7 @@ sealed partial class Parcel : Form {
             bool off=profile.Length>0&&stored.Profiles!=null&&stored.Profiles.TryGetValue(profile,out pref)&&pref.Off;
             if(off&&(op=="download"||op=="formats"))throw new InvalidOperationException("Parcel is turned off for this Chrome profile. Turn it on in Parcel Settings.");
             if(op=="download") {
-                if(!HttpUrl(Value(d,"url"))) throw new InvalidDataException("Invalid URL");
+                if(!Addable(Value(d,"url"))) throw new InvalidDataException("Invalid URL");
                 // Cookies never reach the disk in plain text.
                 d["cookies"]=Protect(Value(d,"cookies"));
                 string id=Guid.NewGuid().ToString("N");
@@ -513,9 +529,12 @@ sealed partial class Parcel : Form {
         return path;
     }
     Job Enqueue(string url,string page,string name,string folder,bool video,string id,int height,bool named){
-        if(!HttpUrl(url))throw new ArgumentException("Enter an HTTP or HTTPS URL.");
+        url=Unwrap(url);
+        string kind=PeerKind(url);
+        if(kind==null&&!HttpUrl(url))throw new ArgumentException("Enter an HTTP, HTTPS, FTP, magnet, eD2k or Thunder link.");
         if(String.IsNullOrWhiteSpace(folder))folder=DefaultFolder();
         if(!Regex.IsMatch(folder,@"^[A-Za-z]:\\")||folder.StartsWith(@"\\",StringComparison.Ordinal))throw new ArgumentException("Choose an absolute local folder, such as C:\\Downloads.");
+        if(kind!=null)return EnqueuePeer(url,kind,name,folder,id);
         var uri=new Uri(url);
         if(String.IsNullOrWhiteSpace(name))name=Uri.UnescapeDataString(uri.Segments.Last().Trim('/'));
         name=Clean(name);
@@ -538,7 +557,8 @@ sealed partial class Parcel : Form {
             string error=null; bool finished=false;
             try {
                 Directory.CreateDirectory(Path.GetDirectoryName(j.Path));
-                if(j.Video)VideoWithRefresh(r);
+                if(!String.IsNullOrEmpty(j.Kind))Peer(r);
+                else if(j.Video)VideoWithRefresh(r);
                 else {
                     try {Transfer(r);}
                     catch(HtmlPageException){
@@ -555,17 +575,29 @@ sealed partial class Parcel : Form {
                 }
                 finished=true;
             }
-            catch(Exception e){error=r.Pause?null:Friendly(Redact(e.Message));Log(j.Id,e.ToString());}
+            catch(Exception e){error=r.Pause?null:FileError(j,e);Log(j.Id,e.ToString());}
             try {BeginInvoke(new Action(()=> {
                 j.Bytes=Interlocked.Read(ref r.Bytes);j.Total=Interlocked.Read(ref r.Total);
                 j.Status=finished?"Complete":r.Pause?"Paused":"Failed";j.Error=error;active.Remove(j.Id);
-                if(finished){j.Cookies=null;if(j.QueuePos>0){j.QueuePos=0;Renumber();}}
+                if(finished){j.Cookies=null;j.Relinked=false;if(j.QueuePos>0){j.QueuePos=0;Renumber();}}
+                if(!finished&&r.ResumeAfter&&!r.Cancel&&j.Status=="Paused")j.Status="Queued";
                 r.Clock.Stop();j.ElapsedSeconds=r.Clock.Elapsed.TotalSeconds;
                 if(r.Cancel&&!finished){jobs.Remove(j);if(r.ExactCleanup){DeleteQuietly(j.Path+".part");DeleteQuietly(MapPath(j));}else DeletePartials(j);Log(j.Id,"Canceled");Save();Draw();return;}
                 Log(j.Id,j.Status+" · "+j.Bytes+" bytes");
                 Save();Draw();if(finished)Notify(j);
             }));} catch(InvalidOperationException){}
         }){IsBackground=true}.Start();
+    }
+    // Errors of web downloads that a fresh link can fix say so: Change link keeps the bytes already received.
+    static string FileError(Job j,Exception e){
+        var web=e as WebException;
+        var response=web!=null?web.Response as HttpWebResponse:null;
+        if(response!=null&&response.Headers["cf-mitigated"]!=null)
+            return "The site's bot check (Cloudflare) blocked the download. Open the page in Chrome, pass the check, then download again.";
+        string message=Friendly(Redact(e.Message));
+        if(String.IsNullOrEmpty(j.Kind)&&!j.Video&&j.Bytes>0&&LinkRefused(e.Message)&&!message.Contains("Change link"))
+            message="The link has expired or was refused. Right-click the file, choose Change link and paste a fresh link; the download continues where it stopped.";
+        return message;
     }
     static string Friendly(string message){
         var m=message??"";
@@ -615,22 +647,25 @@ sealed partial class Parcel : Form {
             Log(j.Id,"No usable progress map for the split file; starting again");
         }
         long offset=File.Exists(partial)?new FileInfo(partial).Length:0;
-        if(offset>0&&String.IsNullOrEmpty(j.Validator))throw new IOException("The server did not provide a resume validator. Add the URL again to restart.");
+        if(offset>0&&String.IsNullOrEmpty(j.Validator)&&!j.Relinked)throw new IOException("The server did not provide a resume validator. Add the URL again to restart.");
         var request=NewRequest(j);
-        if(offset>0){request.AddRange(offset);request.Headers["If-Range"]=j.Validator;}
+        // A new link comes from another server with its own ETag; the file size proves it is the same file.
+        if(offset>0){request.AddRange(offset);if(!j.Relinked)request.Headers["If-Range"]=j.Validator;}
         using(var response=(HttpWebResponse)request.GetResponse()){
             Log(j.Id,"HTTP "+(int)response.StatusCode+" · offset "+offset+" · length "+response.ContentLength);
             if(offset==0&&(response.ContentType??"").StartsWith("text/html",StringComparison.OrdinalIgnoreCase))throw new HtmlPageException();
             if(response.StatusCode==HttpStatusCode.PartialContent) {
                 var match=Regex.Match(response.Headers["Content-Range"]??"",@"^bytes (\d+)-(\d+)/(\d+)$");
                 if(!match.Success||Int64.Parse(match.Groups[1].Value)!=offset||offset==0)throw new IOException("The server returned an unexpected byte range.");
+                if(j.Relinked&&j.Total>0&&Int64.Parse(match.Groups[3].Value)!=j.Total)throw new IOException(DifferentFile(Int64.Parse(match.Groups[3].Value),j.Total));
                 Interlocked.Exchange(ref r.Total,Int64.Parse(match.Groups[3].Value));
             } else {
-                if(offset>0)throw new IOException("The server did not confirm the original file can be resumed. Add the new URL as a separate download.");
+                if(offset>0)throw new IOException(j.Relinked?"The new link's server cannot continue a download. Add it as a separate download."
+                    :"The server did not confirm the original file can be resumed. Use Change link with a fresh link, or add the new URL as a separate download.");
                 Interlocked.Exchange(ref r.Total,response.ContentLength);
             }
             var etag=response.Headers["ETag"];
-            if(offset>0) {
+            if(offset>0&&!j.Relinked) {
                 var remote=j.Validator.StartsWith("\"")?etag:response.Headers["Last-Modified"];
                 if(remote!=null && !String.Equals(remote,j.Validator,StringComparison.Ordinal))
                     throw new IOException("The remote file has changed. Add it as a new download.");
@@ -665,6 +700,10 @@ sealed partial class Parcel : Form {
         if(total>=0&&total!=received)throw new IOException("Incomplete response. Resume to continue.");
         File.Move(partial,j.Path);
         Interlocked.Exchange(ref r.Total,received);
+    }
+    static string DifferentFile(long got,long want){
+        bool close=SizeOf(got)==SizeOf(want);
+        return "The new link is for a different file ("+(close?got.ToString("N0")+" bytes":SizeOf(got))+", expected "+(close?want.ToString("N0")+" bytes":SizeOf(want))+"). Use a link to the same file.";
     }
     static string Arg(string value){
         return "\""+Regex.Replace(Regex.Replace(value,@"(\\*)""","$1$1\\\""),@"(\\+)$","$1$1")+"\"";
@@ -869,16 +908,16 @@ sealed partial class Parcel : Form {
         else if(!prefs.Quiet){notificationPath=j.Path;tray.ShowBalloonTip(4000,"Download complete",j.Name,ToolTipIcon.None);}
     }
     void OpenLocation(string path){
-        if(File.Exists(path)) Process.Start("explorer.exe","/select,"+Arg(path));
+        if(File.Exists(path)||Directory.Exists(path)) Process.Start("explorer.exe","/select,"+Arg(path));
         else ShowToast("File not found. It was moved or deleted.");
     }
     void OpenJob(Job job){
         if(job.Status!="Complete")return;
-        if(File.Exists(job.Path))Process.Start(new ProcessStartInfo(job.Path){UseShellExecute=true});
+        if(File.Exists(job.Path)||Directory.Exists(job.Path))Process.Start(new ProcessStartInfo(job.Path){UseShellExecute=true});
         else ShowToast("File not found. It was moved or deleted.");
     }
     void ClipboardJobs(Job[] group,bool cut){
-        if(group.Length==0||group.Any(j=>j.Status!="Complete"||!File.Exists(j.Path)))return;
+        if(group.Length==0||group.Any(j=>j.Status!="Complete"||!(File.Exists(j.Path)||Directory.Exists(j.Path))))return;
         var files=new System.Collections.Specialized.StringCollection();files.AddRange(group.Select(j=>j.Path).ToArray());
         var data=new DataObject();data.SetFileDropList(files);
         data.SetData("Preferred DropEffect",new MemoryStream(BitConverter.GetBytes(cut?2:1)));
@@ -894,6 +933,8 @@ sealed partial class Parcel : Form {
             try {
                 if(j.Status=="Complete"&&File.Exists(j.Path))
                     Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(j.Path,Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+                else if(j.Status=="Complete"&&Directory.Exists(j.Path))
+                    Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(j.Path,Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
                 else DeletePartials(j);
                 jobs.Remove(j);
             } catch(Exception e){failed++;Log(j.Id,"Delete failed: "+e.Message);}
@@ -944,6 +985,7 @@ sealed partial class Parcel : Form {
         return Regex.IsMatch(rest,@"^(f[\w-]*\d[\w-]*\.\w+(\.part(-Frag\d+)?)?|\w+\.(part(-Frag\d+)?|ytdl))$",RegexOptions.IgnoreCase);
     }
     static void DeletePartials(Job j){
+        if(!String.IsNullOrEmpty(j.Kind)){DeletePeerPartials(j);return;}
         DeleteQuietly(MapPath(j));
         try {
             var folder=Path.GetDirectoryName(j.Path);
@@ -960,10 +1002,10 @@ sealed partial class Parcel : Form {
     int AddText(string raw,bool strict){
         if(String.IsNullOrWhiteSpace(raw))return 0;
         var lines=raw.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries).Select(l=>l.Split('\t')).Where(p=>p[0].Trim().Length>0).ToArray();
-        if(strict&&lines.Any(p=>!HttpUrl(p[0].Trim())))throw new ArgumentException("Each row must start with an HTTP or HTTPS URL.");
+        if(strict&&lines.Any(p=>!Addable(p[0].Trim())))throw new ArgumentException("Each row must start with a link.");
         int added=0;
-        foreach(var p in lines.Where(p=>HttpUrl(p[0].Trim()))){
-            var url=p[0].Trim();
+        foreach(var p in lines.Where(p=>Addable(p[0].Trim()))){
+            var url=Unwrap(p[0].Trim());
             bool named=p.Length>1&&p[1].Trim().Length>0;
             Enqueue(url,"",named?p[1]:"",DefaultFolder(),IsYouTubeUrl(url),null,0,named);
             added++;
@@ -975,7 +1017,7 @@ sealed partial class Parcel : Form {
         try {
             if(!Clipboard.ContainsText())return "";
             var text=Clipboard.GetText();
-            return String.Join(Environment.NewLine,text.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries).Where(l=>HttpUrl(l.Split('\t')[0].Trim())));
+            return String.Join(Environment.NewLine,text.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries).Where(l=>Addable(l.Split('\t')[0].Trim())));
         } catch(Exception){return "";}
     }
     static string ShortPath(string path){
@@ -1035,6 +1077,9 @@ sealed partial class Parcel : Form {
     static string MapPath(Job j){return Path.Combine(Data,"parts",j.Id+".map");}
     sealed class Piece {public long Start,End,Pos;public bool Owned;}
     sealed class NoRangeException : IOException {public NoRangeException(string m):base(m){}}
+    // The link itself is dead or points elsewhere: retrying it cannot help, so the download stops at once.
+    sealed class DeadLinkException : IOException {public DeadLinkException(string m):base(m){}}
+    static readonly int[] DeadStatus={401,403,404,410,451};
     sealed class Split {
         public readonly object Sync=new object();
         public readonly List<Piece> Pieces=new List<Piece>();
@@ -1046,6 +1091,8 @@ sealed partial class Parcel : Form {
         public int Failures,MaxFailures=8;
         // Connections receiving data right now, and how many were running when the server first refused one more.
         public int Working,Refused;
+        // Worker threads alive, and how many Auto wants; a worker beyond Target leaves at its next stop.
+        public int Live,Target=int.MaxValue;
         public Exception LastError;
         public DateTime Saved=DateTime.UtcNow;
     }
@@ -1113,31 +1160,42 @@ sealed partial class Parcel : Form {
         Interlocked.Exchange(ref r.Bytes,s.Pieces.Sum(p=>p.Pos-p.Start));
         string host="";
         try {host=new Uri(j.Url).Host.ToLowerInvariant();} catch(Exception){}
-        int limit;
-        int want=prefs.HostConnections!=null&&prefs.HostConnections.TryGetValue(host,out limit)?Math.Max(1,Math.Min(Connections(),limit)):Connections();
+        int limit,best;
+        bool auto=AutoConnections();
+        int cap=prefs.HostConnections!=null&&prefs.HostConnections.TryGetValue(host,out limit)?Math.Max(1,Math.Min(Connections(),limit)):Connections();
+        // Auto starts from the number that gave the best speed on this server last time, otherwise from 4.
+        int want=auto?Math.Min(cap,prefs.HostBest!=null&&prefs.HostBest.TryGetValue(host,out best)?Math.Max(1,best):AutoStart):cap;
         s.MaxFailures=Math.Max(8,want*2);
-        if(want<Connections())Log(j.Id,host+" accepted only "+want+" connections last time");
+        s.Target=want;
+        if(cap<Connections())Log(j.Id,host+" accepted only "+cap+" connections last time");
+        if(auto)Log(j.Id,"Auto connections: starting with "+want);
         var threads=new List<Thread>();
         var firstBytes=new ManualResetEvent(firstResponse==null);
-        Action<Piece,HttpWebRequest,HttpWebResponse> work=(start,req,ready)=>Worker(r,s,partial,map,start,req,ready,firstBytes);
+        Action<Piece,HttpWebRequest,HttpWebResponse> work=(start,req,ready)=>{
+            var gone=new bool[1];
+            try{Worker(r,s,partial,map,start,req,ready,firstBytes,gone);}finally{lock(s.Sync)if(!gone[0])s.Live--;}
+        };
+        Action<Thread> launch=t=>{lock(s.Sync)s.Live++;threads.Add(t);t.Start();};
         if(firstResponse!=null){
             var first=s.Pieces[0];
-            threads.Add(new Thread(()=>work(first,firstRequest,firstResponse)){IsBackground=true});
-        } else threads.Add(new Thread(()=>work(null,null,null)){IsBackground=true});
-        threads[0].Start();
+            launch(new Thread(()=>work(first,firstRequest,firstResponse)){IsBackground=true});
+        } else launch(new Thread(()=>work(null,null,null)){IsBackground=true});
         // Extra connections join once the first bytes are on disk (Chrome waits for them before letting go).
         for(int i=1;i<want;i++){
             while(!firstBytes.WaitOne(200)){if(r.Pause||!threads[0].IsAlive)break;}
             if(r.Pause||s.Stop)break;
             if(i>1)Thread.Sleep(want>8?100:250);
-            var t=new Thread(()=>work(null,null,null)){IsBackground=true};
-            threads.Add(t);t.Start();
+            launch(new Thread(()=>work(null,null,null)){IsBackground=true});
         }
+        var tune=new AutoTune{Grow=auto,LastBytes=Interlocked.Read(ref r.Bytes)};
+        tune.Clock.Start();
         // Pause must not wait for a slow read: close every open connection. A connection that stops receiving
         // is closed too; its piece goes back to the pool and is reopened from where it stopped.
         while(threads.Any(t=>t.IsAlive)){
-            if(r.Pause){lock(s.Sync){s.Stop=true;foreach(var q in s.Open)try{q.Abort();}catch(Exception){}}}
+            bool halt;lock(s.Sync)halt=s.Stop;
+            if(r.Pause||halt){lock(s.Sync){s.Stop=true;foreach(var q in s.Open)try{q.Abort();}catch(Exception){}}}
             else {
+                if(auto)Tune(r,s,tune,cap,()=>launch(new Thread(()=>work(null,null,null)){IsBackground=true}));
                 List<HttpWebRequest> stalled;
                 lock(s.Sync){
                     stalled=s.Seen.Where(kv=>(DateTime.UtcNow-kv.Value).TotalSeconds>=StallSeconds).Select(kv=>kv.Key).ToList();
@@ -1147,7 +1205,8 @@ sealed partial class Parcel : Form {
             }
             Thread.Sleep(150);
         }
-        RememberHost(host,want,s.Refused);
+        RememberHost(host,auto?Math.Max(want,tune.Best):want,s.Refused);
+        if(auto&&tune.Best>0)RememberBest(host,tune.Best);
         WriteMap(map,s);
         if(r.Pause)throw new OperationCanceledException();
         long done;
@@ -1166,6 +1225,76 @@ sealed partial class Parcel : Form {
     }
     // A server that refused extra connections gets that many next time. After a download without refusals the
     // number doubles again, so a busy moment does not lower it for good.
+    // ---- Auto connections ----
+    // Every second the total speed is sampled. Once it is steady for 5 seconds, 4 more connections join (8 above 16).
+    // Five seconds later: at least 10% faster -> keep them and try again; under 3% faster -> close them again and stop;
+    // in between -> keep them and stop. A server that refuses a connection also stops the growth.
+    const int AutoStart=4;
+    sealed class AutoTune {
+        public bool Grow,Checking;
+        public readonly Stopwatch Clock=new Stopwatch();
+        public long LastBytes;
+        public double LastSample;
+        public readonly List<double> Speeds=new List<double>();
+        public int BaseCount,Best,Pending;
+        public double BaseSpeed;
+        public double CheckAfter;
+    }
+    void Tune(Run r,Split s,AutoTune t,int cap,Action launch){
+        // New connections join one at a time, 100 ms apart, like the first ones.
+        if(t.Pending>0){
+            bool stop;lock(s.Sync)stop=s.Stop||s.NoMoreSplits;
+            if(stop)t.Pending=0;else{t.Pending--;launch();}
+            // The 5-second check measures only the time when all new connections are open.
+            if(t.Pending==0){t.Speeds.Clear();t.CheckAfter=t.Clock.Elapsed.TotalSeconds+5;}
+        }
+        double now=t.Clock.Elapsed.TotalSeconds;
+        if(now-t.LastSample<1)return;
+        long bytes=Interlocked.Read(ref r.Bytes);
+        double speed=(bytes-t.LastBytes)/(now-t.LastSample);
+        t.LastBytes=bytes;t.LastSample=now;
+        if(!t.Grow)return;
+        int live;bool closed;
+        lock(s.Sync){live=s.Live;closed=s.NoMoreSplits||s.Stop;}
+        if(closed){t.Grow=false;if(t.Best==0)t.Best=live;Log(r.Job.Id,"Auto connections: server takes no more, staying at "+live);return;}
+        t.Speeds.Add(speed);
+        if(t.Speeds.Count>5)t.Speeds.RemoveAt(0);
+        if(t.Speeds.Count<5)return;
+        double avg=t.Speeds.Average();
+        if(avg<=0)return;
+        if(!t.Checking){
+            if(t.Speeds.Max(x=>Math.Abs(x-avg)/avg)>0.15)return;
+            int step=Math.Min(live>=16?8:4,cap-live);
+            if(step<=0){t.Grow=false;t.Best=live;Log(r.Job.Id,"Auto connections: reached the limit of "+live);return;}
+            t.BaseCount=live;t.BaseSpeed=avg;t.Checking=true;t.CheckAfter=now+5;t.Speeds.Clear();
+            lock(s.Sync)s.Target=live+step;
+            t.Pending=step;
+            Log(r.Job.Id,"Auto connections: "+live+" at "+SizeOf((long)avg)+"/s, trying "+(live+step));
+            return;
+        }
+        if(now<t.CheckAfter||t.Pending>0)return;
+        double gain=(avg-t.BaseSpeed)/t.BaseSpeed;
+        t.Checking=false;t.Speeds.Clear();
+        string result=SizeOf((long)avg)+"/s with "+live+" ("+(gain>=0?"+":"")+(gain*100).ToString("0")+"%)";
+        if(gain>=0.10){t.Best=live;Log(r.Job.Id,"Auto connections: "+result+", keeping them");return;}
+        t.Grow=false;
+        if(gain<0.03){
+            // No real gain: close the connections added last; their pieces go back to the others.
+            t.Best=t.BaseCount;
+            List<HttpWebRequest> extra;
+            lock(s.Sync){s.Target=t.BaseCount;extra=s.Open.Skip(Math.Max(0,s.Open.Count-(live-t.BaseCount))).ToList();}
+            foreach(var q in extra)try{q.Abort();}catch(Exception){}
+            Log(r.Job.Id,"Auto connections: "+result+", going back to "+t.BaseCount);
+        } else {t.Best=live;Log(r.Job.Id,"Auto connections: "+result+", staying at "+live);}
+    }
+    void RememberBest(string host,int count){
+        if(host.Length==0)return;
+        try {Invoke(new Action(()=>{
+            if(prefs.HostBest==null)prefs.HostBest=new Dictionary<string,int>();
+            prefs.HostBest[host]=count;
+            SavePrefs();
+        }));} catch(Exception){}
+    }
     void RememberHost(string host,int used,int refused){
         if(host.Length==0)return;
         try {Invoke(new Action(()=>{
@@ -1178,12 +1307,16 @@ sealed partial class Parcel : Form {
             SavePrefs();
         }));} catch(Exception){}
     }
-    void Worker(Run r,Split s,string partial,string map,Piece piece,HttpWebRequest request,HttpWebResponse response,ManualResetEvent firstBytes){
+    void Worker(Run r,Split s,string partial,string map,Piece piece,HttpWebRequest request,HttpWebResponse response,ManualResetEvent firstBytes,bool[] gone){
         var j=r.Job;
         var buffer=new byte[256*1024];
         bool startedFree=piece==null,firstTry=true;
         while(!r.Pause){
-            if(piece==null)piece=Claim(s);
+            if(piece==null){
+                // Auto lowered the number of connections: this one leaves instead of taking more work.
+                lock(s.Sync)if(s.Live>s.Target){s.Live--;gone[0]=true;return;}
+                piece=Claim(s);
+            }
             if(piece==null)return;
             if(request!=null)lock(s.Sync){s.Open.Add(request);s.Seen[request]=DateTime.UtcNow;}
             Stream stream=null;
@@ -1194,10 +1327,12 @@ sealed partial class Parcel : Form {
                 if(response==null){
                     request=NewRequest(j);
                     request.AddRange(before);
-                    request.Headers["If-Range"]=j.Validator;
+                    if(!j.Relinked)request.Headers["If-Range"]=j.Validator;
                     lock(s.Sync){if(s.Stop)return;s.Open.Add(request);s.Seen[request]=DateTime.UtcNow;}
                     response=(HttpWebResponse)request.GetResponse();
                     var match=Regex.Match(response.Headers["Content-Range"]??"",@"^bytes (\d+)-(\d+)/(\d+)$");
+                    if(j.Relinked&&response.StatusCode==HttpStatusCode.PartialContent&&match.Success&&Int64.Parse(match.Groups[3].Value)!=s.Total)
+                        throw new DeadLinkException(DifferentFile(Int64.Parse(match.Groups[3].Value),s.Total));
                     if(response.StatusCode!=HttpStatusCode.PartialContent||!match.Success||Int64.Parse(match.Groups[1].Value)!=before||Int64.Parse(match.Groups[3].Value)!=s.Total)
                         throw new NoRangeException("The server refused an extra connection (HTTP "+(int)response.StatusCode+").");
                 }
@@ -1225,6 +1360,23 @@ sealed partial class Parcel : Form {
                 if(r.Pause)return;
             } catch(Exception e){
                 if(r.Pause)return;
+                var web=e as WebException;
+                var answer=web!=null?web.Response as HttpWebResponse:null;
+                int code=answer!=null?(int)answer.StatusCode:0;
+                bool blocked=answer!=null&&answer.Headers["cf-mitigated"]!=null;
+                lock(s.Sync){
+                    // Closed on purpose because Auto lowered the number of connections: not a failure.
+                    if(s.Live>s.Target&&!(e is DeadLinkException)&&!blocked){piece.Owned=false;s.Live--;gone[0]=true;return;}
+                    // Expired or refused link, and no other connection still gets data: stop instead of retrying.
+                    if(e is DeadLinkException||blocked||(Array.IndexOf(DeadStatus,code)>=0&&s.Working==0)){
+                        piece.Owned=false;s.Stop=true;
+                        s.LastError=e is DeadLinkException?e:new IOException(blocked
+                            ?"The site's bot check (Cloudflare) blocked the download. Open the page in Chrome, pass the check, then download again."
+                            :"The link has expired or was refused (HTTP "+code+"). Right-click the file, choose Change link and paste a fresh link; the download continues where it stopped.");
+                        Log(j.Id,"Link refused at "+before+" (HTTP "+code+(blocked?", Cloudflare check":"")+"); stopping");
+                        return;
+                    }
+                }
                 bool refused=e is NoRangeException||(piece.Pos==before&&e is WebException&&((WebException)e).Response!=null);
                 lock(s.Sync){
                     piece.Owned=false;

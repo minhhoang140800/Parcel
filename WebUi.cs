@@ -128,15 +128,15 @@ sealed partial class Parcel {
         string detail;
         if(j.Status=="Complete")detail=SizeOf(j.Bytes)+(j.ElapsedSeconds>0?" · "+Duration(j.ElapsedSeconds):"");
         else if(j.Status=="Failed")detail=j.Error??"Download failed";
-        else if(j.Bytes>0)detail=SizeOf(j.Bytes)+(j.Total>0?" / "+SizeOf(j.Total):"");
-        else if(j.Status=="Downloading")detail=j.Video&&helperBusy?"Waiting for video helpers":j.Video?"Finding video":"Connecting";
+        else if(j.Bytes>0)detail=SizeOf(j.Bytes)+(j.Total>0?" / "+SizeOf(j.Total):"")+(r!=null&&r.Note!=null&&!String.IsNullOrEmpty(j.Kind)?" · "+r.Note:"");
+        else if(j.Status=="Downloading")detail=r!=null&&r.Note!=null?r.Note:j.Video&&helperBusy?"Waiting for video helpers":j.Video?"Finding video":"Connecting";
         else detail=j.Total>0?SizeOf(j.Total):"";
         return new {
             id=j.Id,name=j.Name,status=StatusKey(j),video=j.Video||j.Name.EndsWith(".mp4",StringComparison.OrdinalIgnoreCase)||j.Name.EndsWith(".webm",StringComparison.OrdinalIgnoreCase)||j.Name.EndsWith(".mkv",StringComparison.OrdinalIgnoreCase),
             detail,pct=j.Total>0?Math.Min(100,j.Bytes*100.0/j.Total):-1,
             speed=rate>0?SizeOf(rate)+"/s":"",eta=eta>=0?Duration(eta)+" left":"",
             profile=String.IsNullOrEmpty(j.Profile)?"":j.Profile,profileName=ProfileName(j.Profile),
-            error=j.Error,hasPage=HttpUrl(j.Page),canOpen=j.Status=="Complete"&&File.Exists(j.Path),hideInAll=HiddenInAll(j.Profile),queue=j.QueuePos
+            error=j.Error,hasPage=HttpUrl(j.Page),canRelink=String.IsNullOrEmpty(j.Kind)&&!j.Video&&j.Status!="Complete",canOpen=j.Status=="Complete"&&(File.Exists(j.Path)||Directory.Exists(j.Path)),hideInAll=HiddenInAll(j.Profile),queue=j.QueuePos
         };
     }
     void PushState(){
@@ -158,7 +158,7 @@ sealed partial class Parcel {
             jobs=jobs.Where(j=>!IsOff(j.Profile)).Reverse().Select(JobView).ToArray(), // newest first
             tabs,profiles=cards,addable=others,
             banner,bannerKind,updateMessage,offered=offeredTag,applying=applyingUpdate,
-            settings=new {parallel=Parallel(),connections=Connections(),startup=File.Exists(startup),notify=!prefs.Quiet,minSize=prefs.MinSizeMB}
+            settings=new {parallel=Parallel(),connections=AutoConnections()?0:Connections(),startup=File.Exists(startup),notify=!prefs.Quiet,minSize=prefs.MinSizeMB}
         }));
     }
 
@@ -211,11 +211,11 @@ sealed partial class Parcel {
             case "openPage":if(job!=null&&HttpUrl(job.Page))System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(job.Page){UseShellExecute=true});break;
             case "add":{
                 int n=AddText(Value(m,"text"),false);
-                ShowToast(n>0?"Added "+n+(n==1?" download":" downloads"):"Paste or drop an HTTP or HTTPS link.");
+                ShowToast(n>0?"Added "+n+(n==1?" download":" downloads"):"Paste or drop a web, FTP, magnet, eD2k or Thunder link.");
                 break;
             }
             case "minsize":{int v;if(Int32.TryParse(Value(m,"value"),out v)){prefs.MinSizeMB=Math.Max(0,Math.Min(10000,v));SavePrefs();Draw();}break;}
-            case "connections":{int v;if(Int32.TryParse(Value(m,"value"),out v)){prefs.Connections=Math.Max(1,Math.Min(64,v));SavePrefs();Draw();}break;}
+            case "connections":{int v;if(Int32.TryParse(Value(m,"value"),out v)){prefs.Connections=Math.Max(0,Math.Min(64,v));SavePrefs();Draw();}break;}
             case "parallel":{int v;if(Int32.TryParse(Value(m,"value"),out v)){prefs.Parallel=Math.Max(1,Math.Min(5,v));SavePrefs();Draw();}break;}
             case "startup":SetStartup(Value(m,"value")=="True");Draw();break;
             case "notify":prefs.Quiet=Value(m,"value")!="True";SavePrefs();Draw();break;
@@ -234,7 +234,22 @@ sealed partial class Parcel {
             case "checkUpdate":CheckUpdate(false);break;
             case "updateNow":if(offeredTag!=null)ApplyUpdate(offeredTag);break;
             case "openLog":OpenLog();break;
+            case "relink":if(job!=null)Relink(job,Value(m,"url").Trim());break;
         }
+    }
+    // Change link: a fresh address for an unfinished web download. The bytes already on disk are kept
+    // when the new address serves a file of the same size (checked when the download continues).
+    void Relink(Job j,string url){
+        if(!HttpUrl(url)){ShowToast("Paste an HTTP or HTTPS link.");return;}
+        if(!String.IsNullOrEmpty(j.Kind)||j.Video||j.Status=="Complete")return;
+        Run r;
+        bool running=active.TryGetValue(j.Id,out r);
+        j.Url=url;j.Relinked=true;j.Error=null;j.Page=null;j.Referer=null;j.Origin=null;
+        if(running){r.ResumeAfter=true;PauseJob(j);}
+        else if(j.Status=="Paused"||j.Status=="Failed")j.Status="Queued";
+        Log(j.Id,"Link changed to "+url);
+        Save();Draw();
+        ShowToast(j.Bytes>0?"Link changed. The download continues from "+SizeOf(j.Bytes)+".":"Link changed.");
     }
     void ChooseFolder(string dir){
         using(var pick=new FolderBrowserDialog{Description="Downloads from "+ProfileName(dir)+" are saved here.",SelectedPath=ProfileFolder(dir)}){

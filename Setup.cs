@@ -18,6 +18,7 @@ sealed partial class Parcel {
 
     sealed class Helper {
         public string Name, Url, Sha256;
+        public string Exe; // file name for a direct download (not a ZIP); yt-dlp.exe when empty
         public string[] Files; // entries to take from a ZIP, or null for a direct EXE
     }
     // Same pinned versions and checksums as the release workflow.
@@ -29,7 +30,7 @@ sealed partial class Parcel {
         new Helper{Name="FFmpeg",Url="https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip",
             Sha256="b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",Files=new[]{"ffmpeg.exe","LICENSE"}},
     };
-    static string HelperFile(Helper h){return h.Files==null?"yt-dlp.exe":h.Files[0];}
+    static string HelperFile(Helper h){return h.Files==null?h.Exe??"yt-dlp.exe":h.Files[0];}
     static bool HelpersReady(){return Helpers.All(h=>File.Exists(VideoTool(HelperFile(h))));}
 
     volatile bool helperBusy;
@@ -71,13 +72,13 @@ sealed partial class Parcel {
             if(hash!=h.Sha256)throw new IOException(h.Name+" checksum did not match. The download was discarded.");
         }
         try {
-            if(h.Files==null){Replace(temp,VideoTool("yt-dlp.exe"));return;}
+            if(h.Files==null){Replace(temp,VideoTool(HelperFile(h)));return;}
             helperStatus="Unpacking "+h.Name;
             using(var zip=ZipFile.OpenRead(temp)){
                 foreach(var want in h.Files){
                     var entry=zip.Entries.FirstOrDefault(e=>String.Equals(e.Name,want,StringComparison.OrdinalIgnoreCase));
                     if(entry==null)continue;
-                    string target=VideoTool(want=="LICENSE"?h.Name.ToLowerInvariant()+"-LICENSE.txt":want);
+                    string target=VideoTool(want=="LICENSE"||want=="COPYING"?h.Name.ToLowerInvariant()+"-LICENSE.txt":want);
                     string part=target+".part";
                     entry.ExtractToFile(part,true);
                     Replace(part,target);
