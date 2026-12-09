@@ -148,8 +148,12 @@ if ($LASTEXITCODE -ne 0) { throw 'git push failed.' }
 # 6. If gh CLI is signed in locally, also create the GitHub Release immediately without waiting for CI
 $gh = (Get-Command gh.exe -ErrorAction SilentlyContinue).Source
 if ($gh) {
-    cmd /c "`"$gh`" auth status >nul 2>nul"
-    if ($LASTEXITCODE -eq 0) {
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & $gh auth status 2>&1 | Out-Null
+    $ghAuthed = ($LASTEXITCODE -eq 0)
+    $ErrorActionPreference = $prevEap
+    if ($ghAuthed) {
         $relStage = Join-Path ([IO.Path]::GetTempPath()) ('Parcel-ghrel-' + [guid]::NewGuid().ToString('N'))
         try {
             New-Item -ItemType Directory -Force -Path $relStage | Out-Null
@@ -157,11 +161,15 @@ if ($gh) {
             $shaAsset = Join-Path $relStage 'Parcel-Setup.zip.sha256'
             Copy-Item -LiteralPath (Join-Path $releaseDir "Parcel-Setup-$tag.zip") -Destination $setupAsset
             [IO.File]::WriteAllText($shaAsset, "$sha256`n", [Text.Encoding]::ASCII)
-            & $gh release view $tag --repo $repo *> $null
-            if ($LASTEXITCODE -ne 0) {
+            $ErrorActionPreference = 'Continue'
+            & $gh release view $tag --repo $repo 2>&1 | Out-Null
+            $relExists = ($LASTEXITCODE -eq 0)
+            if (!$relExists) {
                 & $gh release create $tag $setupAsset $shaAsset --repo $repo --target main --generate-notes
             }
+            $ErrorActionPreference = $prevEap
         } finally {
+            $ErrorActionPreference = $prevEap
             if (Test-Path -LiteralPath $relStage) { Remove-Item -LiteralPath $relStage -Recurse -Force -ErrorAction SilentlyContinue }
         }
     }
