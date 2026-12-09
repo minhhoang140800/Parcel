@@ -1,7 +1,7 @@
 name: Windows build
 on: [push, pull_request]
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: windows-latest
@@ -20,14 +20,33 @@ jobs:
             node --check $_.FullName
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Parcel-Windows
-          path: |
-            Parcel.exe
-            extension/
-            tools/README.txt
-            README.md
+
+      - name: Publish fast setup release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Item Parcel.exe).VersionInfo.FileVersion
+          if ($version -notmatch '^\d+\.\d+\.\d+\.0$') { throw 'Unexpected executable version.' }
+          $tag = 'v' + $version.Substring(0, $version.Length - 2)
+          $tag | Set-Content ReleaseTag.txt -Encoding ascii
+          $prebuilt = Join-Path 'release' "Parcel-Setup-$tag.zip"
+          if (Test-Path -LiteralPath $prebuilt) {
+            Copy-Item -LiteralPath $prebuilt -Destination 'Parcel-Setup.zip' -Force
+          } else {
+            $setup = Join-Path $env:RUNNER_TEMP 'Parcel'
+            New-Item -ItemType Directory $setup -Force | Out-Null
+            Copy-Item Parcel.exe,Update.ps1,README.md,'HUONG DAN.txt' -Destination $setup
+            Copy-Item extension -Destination $setup -Recurse
+            Compress-Archive -Path $setup -DestinationPath Parcel-Setup.zip -Force
+          }
+          (Get-FileHash Parcel-Setup.zip -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content Parcel-Setup.zip.sha256 -Encoding ascii
+          gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag Parcel-Setup.zip Parcel-Setup.zip.sha256 --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --generate-notes
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Fetch and verify video helpers
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -58,47 +77,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ./tools/deno.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Package release
+
+      - name: Attach full Windows bundle to release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        shell: pwsh
-        run: |
-          $version = (Get-Item Parcel.exe).VersionInfo.FileVersion
-          if ($version -notmatch '^\d+\.\d+\.\d+\.0$') { throw 'Unexpected executable version.' }
-          ('v' + $version.Substring(0,$version.Length-2)) | Set-Content ReleaseTag.txt -Encoding ascii
-          Compress-Archive -Path Parcel.exe,Update.ps1,extension,tools,README.md -DestinationPath Parcel-Windows.zip
-          (Get-FileHash Parcel-Windows.zip -Algorithm SHA256).Hash | Set-Content Parcel-Windows.zip.sha256 -Encoding ascii
-          # Light package for new PCs: Parcel downloads yt-dlp, Deno and FFmpeg on first start.
-          $setup = Join-Path $env:RUNNER_TEMP 'Parcel'
-          New-Item -ItemType Directory $setup | Out-Null
-          Copy-Item Parcel.exe,Update.ps1,README.md,'HUONG DAN.txt' -Destination $setup
-          Copy-Item extension -Destination $setup -Recurse
-          Compress-Archive -Path $setup -DestinationPath Parcel-Setup.zip
-          (Get-FileHash Parcel-Setup.zip -Algorithm SHA256).Hash | Set-Content Parcel-Setup.zip.sha256 -Encoding ascii
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        with:
-          name: Parcel-Release-Files
-          path: |
-            Parcel-Windows.zip*
-            Parcel-Setup.zip*
-            ReleaseTag.txt
-  release:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: windows-latest
-    needs: build
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: Parcel-Release-Files
-      - name: Publish private repository release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = (Get-Content ReleaseTag.txt -Raw).Trim()
-          gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName
-          if ($LASTEXITCODE -eq 0) { exit 0 }
-          gh release create $tag Parcel-Setup.zip Parcel-Setup.zip.sha256 Parcel-Windows.zip Parcel-Windows.zip.sha256 --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --generate-notes
+          Compress-Archive -Path Parcel.exe,Update.ps1,extension,tools,README.md -DestinationPath Parcel-Windows.zip -Force
+          (Get-FileHash Parcel-Windows.zip -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content Parcel-Windows.zip.sha256 -Encoding ascii
+          gh release upload $tag Parcel-Windows.zip Parcel-Windows.zip.sha256 --repo $env:GITHUB_REPOSITORY --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

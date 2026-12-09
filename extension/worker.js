@@ -356,10 +356,15 @@ async function takeOver(item) {
   const name = item.filename?.split(/[\\/]/).pop() || seen.name || '';
   const size = item.totalBytes > 0 ? item.totalBytes : item.fileSize > 0 ? item.fileSize : seen.size || 0;
   if (size > 0) {
-    let minSize = 0;
-    try { minSize = Number((await chrome.runtime.sendNativeMessage(host, {op: 'ping', instance: await instanceId()}))?.minSize) || 0; } catch {}
+    let {minSize = quick.minSize, offCheckedAt = 0} = await chrome.storage.session.get(['minSize', 'offCheckedAt']);
+    if (Date.now() - offCheckedAt > 60000) {
+      try {
+        const reply = await chrome.runtime.sendNativeMessage(host, {op: 'ping', instance: await instanceId()});
+        minSize = Number(reply?.minSize) || 0;
+        chrome.storage.session.set({off: reply?.off === true, offCheckedAt: Date.now(), minSize}).catch(() => {});
+      } catch {}
+    }
     quick.minSize = minSize;
-    chrome.storage.session.set({minSize}).catch(() => {});
     if (minSize > 0 && size < minSize) return;
   }
   // Mark first, pause second: a reload or a stopped worker must never leave the download paused (resumeOrphans).

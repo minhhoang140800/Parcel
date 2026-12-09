@@ -45,19 +45,27 @@ sealed partial class Parcel {
         } catch(Exception e){Log("PROFILES",e.Message);}
         return list.OrderBy(p=>p.Dir=="Default"?"":p.Dir.PadLeft(12)).ToList();
     }
+    sealed class PrefStamp { public long Ticks; public bool Installed; }
+    static readonly Dictionary<string,PrefStamp> prefStamps=new Dictionary<string,PrefStamp>();
     // The extension counts as installed when its fixed ID, or the extension folder of this Parcel, is listed in the profile preferences.
     static bool HasParcel(string dir){
         string wanted=Path.GetFullPath(Path.Combine(Root,"extension")).TrimEnd('\\');
         foreach(var file in new[]{"Secure Preferences","Preferences"}){
             try {
                 var path=Path.Combine(ChromeUserData(),dir,file);
-                if(!File.Exists(path))continue;
+                var info=new FileInfo(path);
+                if(!info.Exists)continue;
+                long ticks=info.LastWriteTimeUtc.Ticks;
+                PrefStamp cached;
+                lock(prefStamps)if(prefStamps.TryGetValue(path,out cached)&&cached.Ticks==ticks){if(cached.Installed)return true;continue;}
                 string text;
                 using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
                 using(var reader=new StreamReader(stream))text=reader.ReadToEnd();
                 int at=text.IndexOf("\""+ExtensionId+"\"",StringComparison.Ordinal);
-                if(at>=0&&text.IndexOf("\"path\"",at,Math.Min(4000,text.Length-at),StringComparison.Ordinal)>=0)return true;
-                if(text.IndexOf(wanted.Replace("\\","\\\\"),StringComparison.OrdinalIgnoreCase)>=0)return true;
+                bool found=(at>=0&&text.IndexOf("\"path\"",at,Math.Min(4000,text.Length-at),StringComparison.Ordinal)>=0)
+                    ||text.IndexOf(wanted.Replace("\\","\\\\"),StringComparison.OrdinalIgnoreCase)>=0;
+                lock(prefStamps)prefStamps[path]=new PrefStamp{Ticks=ticks,Installed=found};
+                if(found)return true;
             } catch(Exception){}
         }
         return false;

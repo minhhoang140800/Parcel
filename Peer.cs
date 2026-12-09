@@ -187,8 +187,11 @@ sealed partial class Parcel {
             "--dir="+folder,"--continue=true","--file-allocation=none","--console-log-level=warn","--summary-interval=0","--show-console-readout=false","--enable-color=false",
             "--stop-with-process="+Process.GetCurrentProcess().Id,"--auto-file-renaming=false","--allow-overwrite=false",
             "--max-connection-per-server="+per,"--split="+per,"--min-split-size=1M","--max-tries=5","--retry-wait=3","--connect-timeout=20","--timeout=30",
-            "--seed-time=0","--bt-save-metadata=true","--bt-load-saved-metadata=true","--bt-remove-unselected-file=true",
-            "--enable-dht=true","--dht-file-path="+Path.Combine(state,"dht.dat"),"--bt-tracker="+Trackers,"--follow-torrent=true"};
+                    "--seed-time=0","--bt-save-metadata=true","--bt-load-saved-metadata=true","--bt-remove-unselected-file=true"};
+        if(j.Kind=="bt"){
+            args.Add("--enable-dht=true");args.Add("--dht-file-path="+Path.Combine(state,"dht.dat"));
+            args.Add("--bt-tracker="+Trackers);args.Add("--follow-torrent=true");
+        }
         if(j.Kind=="ftp")args.Add("--out="+Path.GetFileName(j.Path));
         string source=j.Url;
         if(j.Kind=="bt"&&!j.Url.StartsWith("magnet:",StringComparison.OrdinalIgnoreCase)){
@@ -239,6 +242,7 @@ sealed partial class Parcel {
                     var btInfo=Dict(bt.ContainsKey("info")?bt["info"]:null);
                     bool metadata=Value(btInfo,"name").Length==0&&j.Kind=="bt"&&j.Url.StartsWith("magnet:",StringComparison.OrdinalIgnoreCase)&&status!="complete";
                     long total=Num(st,"totalLength"),done=Num(st,"completedLength");
+                    Interlocked.Exchange(ref r.Speed,metadata?0:Num(st,"downloadSpeed"));
                     if(!metadata&&total>0){Interlocked.Exchange(ref r.Total,total);Interlocked.Exchange(ref r.Bytes,done);}
                     long seeders=Num(st,"numSeeders"),conns=Num(st,"connections");
                     if(metadata)r.Note="Getting torrent details"+(conns>0?" · "+conns+" peers":"");
@@ -372,6 +376,7 @@ sealed partial class Parcel {
             while(!run.Done.WaitOne(500)){
                 if(r.Pause&&!stopping){stopping=true;try{MuleSend(new Dictionary<string,object>{{"type","stop"},{"run",id}});}catch(Exception){run.Done.Set();}}
                 if(run.Total>0){Interlocked.Exchange(ref r.Total,run.Total);Interlocked.Exchange(ref r.Bytes,run.Bytes);}
+                Interlocked.Exchange(ref r.Speed,run.Rate);
                 r.Note=run.Active>0?run.Active+" of "+run.Peers+" sources sending":run.Peers>0?"Waiting in "+run.Peers+" source queues":"Finding sources";
             }
             if(r.Pause)throw new OperationCanceledException();

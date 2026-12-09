@@ -245,7 +245,7 @@ const STATE = {downloading:['Downloading',ICON.down], queued:['Queued',ICON.cloc
 const ACTION = {downloading:['Pause',ICON.pause], queued:['Start next',ICON.play], paused:['Resume',ICON.play], failed:['Retry',ICON.retry], done:['Show in folder',ICON.eye]};
 const COLORS = ['#3472ad','#9552a2','#2f7d5b','#b0611f','#a43c5c','#4a6b8c','#7a6a1f','#5b5bb0'];
 let state = {jobs:[], tabs:[], profiles:[], addable:[]};
-let tab = 'all', query = '';
+let tab = 'all', query = '', recentLimit = 200;
 const selected = new Set();
 const rows = new Map();
 let lastIndex = -1;
@@ -273,7 +273,7 @@ function renderTabs(){
     const n = t.dir === 'all' ? state.jobs.filter(j => !j.hideInAll).length : state.jobs.filter(j => j.profile === t.dir).length;
     b.innerHTML = `${t.dir === 'all' ? '' : `<span class="dot" style="--dot:${color(t.dir)}"></span>`}<span class="tab-name">${esc(t.name)}</span><span class="count">${n}</span>`;
     b.title = t.name;
-    b.onclick = () => { tab = t.dir; render(); };
+    b.onclick = () => { tab = t.dir; recentLimit = 200; render(); };
     return b;
   }));
 }
@@ -344,7 +344,9 @@ function render(){
   for (const [key, title, items] of groups){
     // Headings only when there is more than one group, so a plain history list stays plain.
     if (groups.length > 1) wanted.push(groupRow(key, title, key === 'recent' ? '' : items.length));
-    wanted.push(...items.map(rowFor));
+    if (!query && key === 'recent' && items.length > recentLimit){
+      wanted.push(...items.slice(0, recentLimit).map(rowFor), moreRow(items.length));
+    } else wanted.push(...items.map(rowFor));
   }
   if (!wanted.length){
     const many = state.jobs.length > 0;
@@ -367,6 +369,17 @@ function render(){
   renderBanner(); renderSettings();
 }
 const groupRows = {};
+let moreTr = null;
+function moreRow(total){
+  if (!moreTr){
+    moreTr = document.createElement('tr');
+    moreTr.className = 'group';
+    moreTr.innerHTML = '<td colspan="5" style="text-align:center;padding:12px"><button type="button"></button></td>';
+    moreTr.querySelector('button').onclick = () => { recentLimit = Infinity; render(); };
+  }
+  moreTr.querySelector('button').textContent = 'Show all ' + total + ' items';
+  return moreTr;
+}
 function groupRow(key, title, count){
   let tr = groupRows[key];
   if (!tr){ tr = groupRows[key] = document.createElement('tr'); tr.className = 'group'; tr.innerHTML = `<td colspan="5"><span class="gname">${title}</span><span class="gcount"></span></td>`; }

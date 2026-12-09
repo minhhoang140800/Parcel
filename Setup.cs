@@ -142,17 +142,4 @@ sealed partial class Parcel {
             try{BeginInvoke(new Action(()=>{UpdateGuide();EnsureHelpers();}));}catch(InvalidOperationException){}
         }){IsBackground=true}.Start();
     }
-    // Checks again every few seconds while the setup guide is visible.
-    int guideTicks;
-    void CheckGuide(){
-        if(extensionLoaded||++guideTicks%10!=0)return;
-        new Thread(()=>{
-            List<string> found;
-            try {found=DetectExtensionIds();} catch(Exception){return;}
-            if(found.Count==0)return;
-            try {RegisterHost(KnownIds().Concat(found));} catch(Exception){}
-            extensionLoaded=true;
-            try{BeginInvoke(new Action(UpdateGuide));}catch(InvalidOperationException){}
-        }){IsBackground=true}.Start();
-    }
 }

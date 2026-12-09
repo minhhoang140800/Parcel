@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.7.7.0")]
+[assembly: System.Reflection.AssemblyVersion("1.7.8.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.7.7.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.7.8.0")]
 
 sealed class Job {
     public string Id {get;set;}
@@ -101,8 +101,6 @@ sealed partial class Parcel : Form {
     static readonly string Inbox = Path.Combine(Data, "inbox");
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
     static readonly Color Teal = ColorTranslator.FromHtml("#084859");
-    static readonly Color Peach = ColorTranslator.FromHtml("#FBE3D4");
-    static readonly Color Coral = ColorTranslator.FromHtml("#F39278");
     static readonly Color Cream = ColorTranslator.FromHtml("#FFFCF9");
     readonly List<Job> jobs = new List<Job>();
     readonly NotifyIcon tray = new NotifyIcon();
@@ -331,7 +329,8 @@ sealed partial class Parcel : Form {
         Size=new Size(800,540); MinimumSize=new Size(545,360); StartPosition=FormStartPosition.CenterScreen;
         Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         LoadPrefs();
-        BuildSurface();
+        if(!hidden)EnsureSurface();
+        Resize+=(s,e)=>{if(Visible&&WindowState!=FormWindowState.Minimized)PushState();};
         tray.Icon=Icon; tray.Text="Parcel"; tray.Visible=true;
         tray.DoubleClick+=(s,e)=>ShowWindow();
         tray.BalloonTipClicked+=(s,e)=>OpenLocation(notificationPath);
@@ -340,14 +339,25 @@ sealed partial class Parcel : Form {
         menu.Items.Add("Resume all",null,(s,e)=>ResumeAll());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit",null,(s,e)=>{exiting=true;Close();}); tray.ContextMenuStrip=menu;
-        FormClosing+=(s,e)=>{if(!exiting&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Hide();return;}foreach(var r in active.Values){r.Pause=true;KillTree(r.Proc);}Save();tray.Dispose();};
+        FormClosing+=(s,e)=>{if(!exiting&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Hide();return;}foreach(var r in active.Values){r.Pause=true;KillTree(r.Proc);}foreach(var w in watchers)w.Dispose();SaveNow();tray.Dispose();};
         startHidden=hidden;
+        WatchSignals();
         ListenForShow();
         LoadJobs(); Draw(); PrepareMachine(); timer.Interval=500; timer.Tick+=(s,e)=>Tick(); timer.Start();
     }
-    static Button Button(string text,Action action,Color fill) {
-        var b=new Button{Text=text,AutoSize=true,Height=34,FlatStyle=FlatStyle.Flat,BackColor=fill,ForeColor=Teal};
-        b.FlatAppearance.BorderSize=0; b.Click+=(s,e)=>action(); return b;
+    volatile bool signalDirty=true;
+    int idleTicks;
+    readonly List<FileSystemWatcher> watchers=new List<FileSystemWatcher>();
+    void WatchSignals(){
+        foreach(var folder in new[]{Data,Inbox,Path.Combine(Data,"drop")}){
+            try {
+                Directory.CreateDirectory(folder);
+                var w=new FileSystemWatcher(folder){NotifyFilter=NotifyFilters.FileName|NotifyFilters.LastWrite,EnableRaisingEvents=true};
+                FileSystemEventHandler hit=(s,e)=>signalDirty=true;
+                w.Created+=hit;w.Changed+=hit;w.Renamed+=(s,e)=>signalDirty=true;w.Error+=(s,e)=>signalDirty=true;
+                watchers.Add(w);
+            } catch(Exception){signalDirty=true;}
+        }
     }
     bool startHidden;
     // Starting in the tray creates the window handle without showing it, so later "show" requests never recreate the window.
@@ -358,10 +368,13 @@ sealed partial class Parcel : Form {
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
     void ShowWindow(){
         startHidden=false;
+        pathCache.Clear();
+        EnsureSurface();
         if(!Visible)Show();
         if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;
         TopMost=true;TopMost=false;
         Activate();SetForegroundWindow(Handle);
+        dirty=true;PushState();
     }
     static string ShowEventName(){return Instance+".Show";}
     static void SignalShow(){
@@ -386,10 +399,15 @@ sealed partial class Parcel : Form {
             foreach(var j in jobs.Where(j=>j.Status=="Downloading")) j.Status="Paused";
         } catch(Exception e){MessageBox.Show("Could not read download history. "+e.Message,"Parcel");}
     }
-    void Save(){
-        string path=Path.Combine(Data,"jobs.json"), temp=path+".tmp";
-        File.WriteAllText(temp,Json.Serialize(jobs));
-        if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
+    bool savePending;
+    void Save(){savePending=true;}
+    void SaveNow(){
+        savePending=false;
+        try {
+            string path=Path.Combine(Data,"jobs.json"), temp=path+".tmp";
+            File.WriteAllText(temp,Json.Serialize(jobs));
+            if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
+        } catch(Exception e){savePending=true;Log("SAVE",e.Message);}
     }
     static string SizeOf(long n){
         if(n<=0)return "—";
@@ -402,73 +420,53 @@ sealed partial class Parcel : Form {
         var span=TimeSpan.FromSeconds(Math.Min(35999999,Math.Max(0,seconds)));
         return span.TotalHours>=1?((int)span.TotalHours)+":"+span.Minutes.ToString("00")+":"+span.Seconds.ToString("00"):span.Minutes+":"+span.Seconds.ToString("00");
     }
-    string Status(Job j){
-        var parts=new List<string>();
-        if(j.Status=="Downloading"){
-            if(j.Bytes==0&&j.Total<=0)parts.Add(j.Video&&helperBusy?"Waiting for video helpers":j.Video?"Finding video":"Connecting");
-            if(j.Bytes>0||j.Total>0){
-                if(j.Bytes>0)parts.Add(SizeOf(j.Bytes)+(j.Total>0?" / "+SizeOf(j.Total):""));
-                else parts.Add(SizeOf(j.Total));
-                if(j.Total>0)parts.Add(Math.Min(100,j.Bytes*100.0/j.Total).ToString("0")+"%");
-            }
-            Run r;
-            if(active.TryGetValue(j.Id,out r)){
-                long rate=j.Video?Interlocked.Read(ref r.Speed):r.Rate;
-                if(rate>0)parts.Add(SizeOf(rate)+"/s");
-                long eta=j.Video?Interlocked.Read(ref r.Eta):(rate>0&&j.Total>j.Bytes?(j.Total-j.Bytes)/rate:-1);
-                if(eta>=0)parts.Add(Duration(eta)+" left");
-            }
-        } else {
-            parts.Add(j.Status=="Queued"&&updateBlocked!=0?"Waiting for update":j.Status);
-            if(j.Bytes>0)parts.Add(SizeOf(j.Bytes)+(j.Status!="Complete"?" received":""));
-        }
-        if(j.Status!="Downloading"&&j.ElapsedSeconds>0)parts.Add(Duration(j.ElapsedSeconds)+" elapsed");
-        if(j.Status=="Failed"&&!String.IsNullOrEmpty(j.Error))parts.Add(j.Error);
-        return String.Join("  ·  ",parts);
-    }
     void Tick(){
         try {TickCore();} catch(Exception e){Log("TICK",e.ToString());}
     }
     void TickCore(){
         AutoUpdateTick();
-        var updateSignal=Path.Combine(Data,"update");
-        if(File.Exists(updateSignal)){File.Delete(updateSignal);ShowWindow();CheckUpdate();}
-        if(File.Exists(Path.Combine(Data,"show"))) {File.Delete(Path.Combine(Data,"show"));ShowWindow();}
-        bool changed=false;
-        foreach(var file in Directory.GetFiles(Inbox,"*.json").OrderBy(File.GetCreationTimeUtc)){
-            try {
-                var msg=Json.Deserialize<Dictionary<string,object>>(File.ReadAllText(file));
-                string id=Path.GetFileNameWithoutExtension(file);
-                if(!jobs.Any(j=>j.Id==id)) {
-                    string profile=ResolveProfile(Value(msg,"instance"),prefs);
-                    ProfilePref pp;
-                    string folder=prefs.Profiles!=null&&prefs.Profiles.TryGetValue(profile,out pp)&&!String.IsNullOrWhiteSpace(pp.Folder)?pp.Folder:Value(msg,"folder");
-                    var job=Enqueue(Value(msg,"url"),Value(msg,"page"),Value(msg,"name"),folder,Value(msg,"video")=="True",id,ReadHeight(Value(msg,"height")),false);
-                    job.Profile=profile;
-                    if(profile.Length>0)SavePrefs();
-                    job.Cookies=Value(msg,"cookies");
-                    job.Agent=Value(msg,"agent");
-                    if(job.Agent.Length>400)job.Agent=null;
-                    job.Referer=HttpUrl(Value(msg,"referer"))?Value(msg,"referer"):null;
-                    job.Origin=OriginValue(Value(msg,"origin"));
-                    job.Captured=Value(msg,"capture")=="True";
-                    int duration;
-                    job.Duration=Int32.TryParse(Value(msg,"duration"),out duration)&&duration>0&&duration<86400?duration:0;
-                    Save(); changed=true;
+        if(signalDirty||++idleTicks>=10){
+            signalDirty=false;idleTicks=0;
+            var updateSignal=Path.Combine(Data,"update");
+            if(File.Exists(updateSignal)){File.Delete(updateSignal);ShowWindow();CheckUpdate();}
+            var showSignal=Path.Combine(Data,"show");
+            if(File.Exists(showSignal)){File.Delete(showSignal);ShowWindow();}
+            bool changed=false;
+            foreach(var file in Directory.GetFiles(Inbox,"*.json").OrderBy(File.GetCreationTimeUtc)){
+                try {
+                    var msg=Json.Deserialize<Dictionary<string,object>>(File.ReadAllText(file));
+                    string id=Path.GetFileNameWithoutExtension(file);
+                    if(!jobs.Any(j=>j.Id==id)) {
+                        string profile=ResolveProfile(Value(msg,"instance"),prefs);
+                        ProfilePref pp;
+                        string folder=prefs.Profiles!=null&&prefs.Profiles.TryGetValue(profile,out pp)&&!String.IsNullOrWhiteSpace(pp.Folder)?pp.Folder:Value(msg,"folder");
+                        var job=Enqueue(Value(msg,"url"),Value(msg,"page"),Value(msg,"name"),folder,Value(msg,"video")=="True",id,ReadHeight(Value(msg,"height")),false);
+                        job.Profile=profile;
+                        if(profile.Length>0)SavePrefs();
+                        job.Cookies=Value(msg,"cookies");
+                        job.Agent=Value(msg,"agent");
+                        if(job.Agent.Length>400)job.Agent=null;
+                        job.Referer=HttpUrl(Value(msg,"referer"))?Value(msg,"referer"):null;
+                        job.Origin=OriginValue(Value(msg,"origin"));
+                        job.Captured=Value(msg,"capture")=="True";
+                        int duration;
+                        job.Duration=Int32.TryParse(Value(msg,"duration"),out duration)&&duration>0&&duration<86400?duration:0;
+                        Save(); changed=true;
+                    }
+                    File.Delete(file);
+                } catch(Exception e) {
+                    Log("QUEUE ERROR",e.ToString());
+                    string failed=file+".error";
+                    File.WriteAllText(failed,e.Message);
+                    File.Delete(file);
+                    ShowToast(e.Message);
                 }
-                File.Delete(file);
-            } catch(Exception e) {
-                Log("QUEUE ERROR",e.ToString());
-                string failed=file+".error";
-                File.WriteAllText(failed,e.Message);
-                File.Delete(file);
-                ShowToast(e.Message);
             }
+            if(changed)Draw();
+            DropTick();
         }
-        if(changed)Draw();
         ProfilesTick();
         if(helperBusy)UpdateGuide();
-        DropTick();
         while(updateBlocked==0) {
             // Queued files share the "at the same time" slots. The user's queue runs beside them, one file at a time.
             int lane=active.Values.Count(r=>r.Job.QueuePos>0);
@@ -485,13 +483,15 @@ sealed partial class Parcel : Form {
                 long bytes=Interlocked.Read(ref r.Bytes);
                 r.Job.Bytes=bytes;
                 r.Job.Total=Interlocked.Read(ref r.Total);
-                r.Rate=Math.Max(0,bytes-r.LastBytes);
+                long delta=Math.Max(0,bytes-r.LastBytes);
+                r.Rate=delta==0?(r.Rate<1024?0:r.Rate/2):(r.Rate<=0?delta:(r.Rate*2+delta)/3);
                 r.Job.ElapsedSeconds=r.Clock.Elapsed.TotalSeconds;
                 r.LastBytes=bytes;
                 UpdateProgress(r.Job);
             }
         }
-        if(pendingToast!=null&&web!=null&&web.Ready){ShowToast(pendingToast);pendingToast=null;}
+        if(savePending)SaveNow();
+        if(pendingToast!=null&&web!=null&&web.Ready&&Visible){ShowToast(pendingToast);pendingToast=null;}
         PushState();
     }
     string pendingToast;
@@ -552,7 +552,7 @@ sealed partial class Parcel : Form {
         var r=new Run{Job=j,Bytes=j.Bytes,Total=j.Total,LastBytes=j.Bytes};
         active[j.Id]=r;
         j.ElapsedSeconds=0;r.Clock.Restart();
-        j.Status="Downloading"; j.Error=null; Log(j.Id,"Starting "+(j.Video?"video":"file")+" "+j.Url); Save(); Draw();
+        j.Status="Downloading"; j.Error=null; Log(j.Id,"Starting "+(j.Video?"video":"file")+" "+j.Url); SaveNow(); Draw();
         new Thread(()=> {
             string error=null; bool finished=false;
             try {
@@ -582,9 +582,10 @@ sealed partial class Parcel : Form {
                 if(finished){j.Cookies=null;j.Relinked=false;if(j.QueuePos>0){j.QueuePos=0;Renumber();}}
                 if(!finished&&r.ResumeAfter&&!r.Cancel&&j.Status=="Paused")j.Status="Queued";
                 r.Clock.Stop();j.ElapsedSeconds=r.Clock.Elapsed.TotalSeconds;
-                if(r.Cancel&&!finished){jobs.Remove(j);if(r.ExactCleanup){DeleteQuietly(j.Path+".part");DeleteQuietly(MapPath(j));}else DeletePartials(j);Log(j.Id,"Canceled");Save();Draw();return;}
+                pathCache.Remove(j.Id);
+                if(r.Cancel&&!finished){jobs.Remove(j);if(r.ExactCleanup){DeleteQuietly(j.Path+".part");DeleteQuietly(MapPath(j));}else DeletePartials(j);Log(j.Id,"Canceled");SaveNow();Draw();return;}
                 Log(j.Id,j.Status+" · "+j.Bytes+" bytes");
-                Save();Draw();if(finished)Notify(j);
+                SaveNow();Draw();if(finished)Notify(j);
             }));} catch(InvalidOperationException){}
         }){IsBackground=true}.Start();
     }
@@ -682,7 +683,7 @@ sealed partial class Parcel : Form {
             using(var stream=response.GetResponseStream())
             using(var output=new FileStream(partial,offset==0?FileMode.Create:FileMode.Open,FileAccess.Write,FileShare.Read,256*1024)){
                 if(offset==0)output.Flush(true);
-                Invoke(new Action(Save));
+                try{BeginInvoke(new Action(Save));}catch(InvalidOperationException){}
                 output.Position=offset;
                 var buffer=new byte[256*1024];
                 int count;
@@ -936,6 +937,7 @@ sealed partial class Parcel : Form {
                 else if(j.Status=="Complete"&&Directory.Exists(j.Path))
                     Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(j.Path,Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
                 else DeletePartials(j);
+                pathCache.Remove(j.Id);
                 jobs.Remove(j);
             } catch(Exception e){failed++;Log(j.Id,"Delete failed: "+e.Message);}
         }
@@ -1012,21 +1014,6 @@ sealed partial class Parcel : Form {
         }
         if(added>0){Save();Draw();}
         return added;
-    }
-    static string ClipboardUrls(){
-        try {
-            if(!Clipboard.ContainsText())return "";
-            var text=Clipboard.GetText();
-            return String.Join(Environment.NewLine,text.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries).Where(l=>Addable(l.Split('\t')[0].Trim())));
-        } catch(Exception){return "";}
-    }
-    static string ShortPath(string path){
-        if(path.Length<=40)return path;
-        var parts=path.Split('\\');
-        if(parts.Length<4)return path.Substring(0,20)+"…"+path.Substring(path.Length-24);
-        string tail=parts[parts.Length-2]+"\\"+parts[parts.Length-1];
-        if(tail.Length>34)tail="…"+tail.Substring(tail.Length-33);
-        return parts[0]+"\\…\\"+tail;
     }
     static readonly string[] BrowserKeys={@"Software\Google\Chrome\NativeMessagingHosts\",@"Software\Microsoft\Edge\NativeMessagingHosts\",@"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\"};
     // Finds unpacked Parcel extensions loaded from this folder in Chrome, Edge and Brave profiles.
@@ -1150,7 +1137,7 @@ sealed partial class Parcel : Form {
             s.Pieces.Add(new Piece{Start=0,End=s.Total,Pos=0,Owned=true});
             using(new FileStream(partial,FileMode.Create,FileAccess.Write,FileShare.ReadWrite)){}
             j.Split=true;
-            Invoke(new Action(Save));
+            try{BeginInvoke(new Action(Save));}catch(InvalidOperationException){}
         } else if(!ReadMap(map,s)){
             DeleteQuietly(map);DeleteQuietly(partial);j.Split=false;
             throw new IOException("The saved progress of this file was damaged and has been cleared. Resume to download it again from the start.");
@@ -1202,6 +1189,7 @@ sealed partial class Parcel : Form {
                     foreach(var q in stalled)s.Seen.Remove(q);
                 }
                 foreach(var q in stalled){Log(j.Id,"Connection stalled for "+StallSeconds+" s; reopening");try{q.Abort();}catch(Exception){}}
+                if((DateTime.UtcNow-s.Saved).TotalSeconds>=1.5)WriteMap(map,s);
             }
             Thread.Sleep(150);
         }
@@ -1338,23 +1326,23 @@ sealed partial class Parcel : Form {
                 }
                 stream=response.GetResponseStream();
                 lock(s.Sync){s.Working++;working=true;}
-                using(var output=new FileStream(partial,FileMode.Open,FileAccess.Write,FileShare.ReadWrite,4096)){
+                using(var output=new FileStream(partial,FileMode.Open,FileAccess.Write,FileShare.ReadWrite,256*1024)){
                     while(!r.Pause){
                         int count=stream.Read(buffer,0,buffer.Length);
                         long at;int take;
                         lock(s.Sync){at=piece.Pos;take=(int)Math.Max(0,Math.Min(count,piece.End-piece.Pos));}
                         if(count<=0){bool over;lock(s.Sync){over=piece.Pos>=piece.End;if(over)piece.Owned=false;}if(over)break;throw new IOException("The connection closed early. Resume to continue.");}
                         if(take>0){
-                            output.Position=at;output.Write(buffer,0,take);output.Flush();
+                            if(output.Position!=at)output.Position=at;
+                            output.Write(buffer,0,take);
                             lock(s.Sync){piece.Pos+=take;if(s.Seen.ContainsKey(request))s.Seen[request]=DateTime.UtcNow;}
                             Interlocked.Add(ref r.Bytes,take);
-                            if(!firstBytes.WaitOne(0)){output.Flush(true);firstBytes.Set();}
+                            if(!firstBytes.WaitOne(0)){if(s.Total>output.Length)try{output.SetLength(s.Total);}catch(Exception){}output.Flush(true);firstBytes.Set();}
                         }
                         // Splits only ever shrink End, so reaching it means this piece is done. Release it in the same
                         // step, so a refused neighbour is never merged into a piece nobody reads any more.
                         bool finished;lock(s.Sync){finished=piece.Pos>=piece.End;if(finished)piece.Owned=false;}
                         if(finished)break;
-                        if((DateTime.UtcNow-s.Saved).TotalSeconds>=1)WriteMap(map,s);
                     }
                 }
                 if(r.Pause)return;

@@ -75,8 +75,22 @@ sealed partial class Parcel {
     WebBridge web;
     bool dirty=true;
     string updateMessage;
-    readonly HashSet<string> selected=new HashSet<string>();
+    sealed class PathCheck { public string Path; public bool Exists; public int At; }
+    readonly Dictionary<string,PathCheck> pathCache=new Dictionary<string,PathCheck>();
 
+    bool JobPathExists(Job j){
+        if(String.IsNullOrEmpty(j.Path))return false;
+        int now=Environment.TickCount;
+        PathCheck c;
+        if(pathCache.TryGetValue(j.Id,out c)&&c.Path==j.Path&&unchecked((uint)(now-c.At))<10000)return c.Exists;
+        bool exists=File.Exists(j.Path)||Directory.Exists(j.Path);
+        pathCache[j.Id]=new PathCheck{Path=j.Path,Exists=exists,At=now};
+        return exists;
+    }
+    void EnsureSurface(){
+        if(web!=null)return;
+        BuildSurface();
+    }
     void BuildSurface(){
         Size=new Size(1000,660);MinimumSize=new Size(760,480);
         BackColor=Color.FromArgb(255,252,249);
@@ -97,9 +111,9 @@ sealed partial class Parcel {
     void ShowUpdate(string message,string tag){updateMessage=message;if(tag!=null)offeredTag=tag;dirty=true;}
     void ShowToast(string text){ShowToast(text,null);}
     void ShowToast(string text,string path){
-        if(web!=null)web.Post(Json.Serialize(new {type="notice",text,path}));
+        if(web!=null&&web.Ready)web.Post(Json.Serialize(new {type="notice",text,path}));
     }
-    void OpenSettingsPanel(){if(web!=null)web.Post(Json.Serialize(new {type="openSettings"}));}
+    void OpenSettingsPanel(){EnsureSurface();if(web!=null)web.Post(Json.Serialize(new {type="openSettings"}));}
 
     static string StatusKey(Job j){
         switch(j.Status){
@@ -123,7 +137,8 @@ sealed partial class Parcel {
     object JobView(Job j){
         Run r;
         active.TryGetValue(j.Id,out r);
-        long rate=r==null?0:(j.Video?System.Threading.Interlocked.Read(ref r.Speed):r.Rate);
+        bool engineSpeed=j.Video||!String.IsNullOrEmpty(j.Kind);
+        long rate=r==null?0:(engineSpeed?System.Threading.Interlocked.Read(ref r.Speed):r.Rate);
         long eta=r==null?-1:(j.Video?System.Threading.Interlocked.Read(ref r.Eta):(rate>0&&j.Total>j.Bytes?(j.Total-j.Bytes)/rate:-1));
         string detail;
         if(j.Status=="Complete")detail=SizeOf(j.Bytes)+(j.ElapsedSeconds>0?" · "+Duration(j.ElapsedSeconds):"");
@@ -136,11 +151,11 @@ sealed partial class Parcel {
             detail,pct=j.Total>0?Math.Min(100,j.Bytes*100.0/j.Total):-1,
             speed=rate>0?SizeOf(rate)+"/s":"",eta=eta>=0?Duration(eta)+" left":"",
             profile=String.IsNullOrEmpty(j.Profile)?"":j.Profile,profileName=ProfileName(j.Profile),
-            error=j.Error,hasPage=HttpUrl(j.Page),canRelink=String.IsNullOrEmpty(j.Kind)&&!j.Video&&j.Status!="Complete",canOpen=j.Status=="Complete"&&(File.Exists(j.Path)||Directory.Exists(j.Path)),hideInAll=HiddenInAll(j.Profile),queue=j.QueuePos
+            error=j.Error,hasPage=HttpUrl(j.Page),canRelink=String.IsNullOrEmpty(j.Kind)&&!j.Video&&j.Status!="Complete",canOpen=j.Status=="Complete"&&JobPathExists(j),hideInAll=HiddenInAll(j.Profile),queue=j.QueuePos
         };
     }
     void PushState(){
-        if(web==null||!web.Ready||!dirty)return;
+        if(web==null||!web.Ready||!dirty||!Visible||WindowState==FormWindowState.Minimized)return;
         dirty=false;
         // Connected profiles get a tab and a settings card. Turned-off profiles leave the main screen
         // and wait in the "add" list together with profiles that do not have the extension yet.

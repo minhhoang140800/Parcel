@@ -56,8 +56,12 @@
   }, true);
   window.__parcelFly = (...args) => parcelFly(...args); // lets the worker and tests reuse the effect in this isolated world
   const alive = () => { try { return !!chrome.runtime?.id; } catch { return false; } };
-  let video, hideTimer, updateFrame, shadowVideos = [], shadowScan = 0, hiddenHere = false;
-  const readHidden = list => { hiddenHere = (list || []).includes(location.hostname); if (hiddenHere) { closePanel(); overlay.style.display = 'none'; } };
+  let video, hideTimer, updateFrame, watchTimer = 0, shadowVideos = [], shadowScan = 0, domDirty = true, hiddenHere = false;
+  const liveVideos = document.getElementsByTagName('video');
+  try {
+    if (document.documentElement) new MutationObserver(() => { domDirty = true; }).observe(document.documentElement, {childList: true, subtree: true});
+  } catch {}
+  const readHidden = list => { hiddenHere = (list || []).includes(location.hostname); if (hiddenHere) { closePanel(); hideOverlay(); } };
   try {
     chrome.storage.local.get('hiddenSites').then(v => readHidden(v.hiddenSites)).catch(() => {});
     chrome.storage.onChanged.addListener((change, area) => { if (area === 'local' && change.hiddenSites) readHidden(change.hiddenSites.newValue); });
@@ -114,11 +118,14 @@
   let generation = 0;
   const cache = new Map();
 
-  function teardown() { overlay.remove(); document.removeEventListener('pointermove', onMove, {passive:true}); }
+  function stopWatch() { if (watchTimer) { clearInterval(watchTimer); watchTimer = 0; } }
+  function hideOverlay() { overlay.style.display = 'none'; if (panel.hidden) stopWatch(); }
+  function teardown() { stopWatch(); overlay.remove(); document.removeEventListener('pointermove', onMove, {passive:true}); }
   function closePanel() {
     generation++;
     panel.hidden = true;
     button.setAttribute('aria-expanded', 'false');
+    if (overlay.style.display === 'none') stopWatch();
   }
   button.setAttribute('aria-expanded', 'false');
   document.addEventListener('pointerdown', e => { if (e.target !== overlay && !panel.hidden) { closePanel(); hide(); } }, true);
@@ -234,7 +241,8 @@
     return null;
   }
   function scanShadows() {
-    if (Date.now() - shadowScan < 3000) return;
+    if (!domDirty || Date.now() - shadowScan < 3000) return;
+    domDirty = false;
     shadowScan = Date.now();
     (window.requestIdleCallback || setTimeout)(() => {
       const found = [];
@@ -250,7 +258,7 @@
   }
   function allVideos() {
     scanShadows();
-    return [...document.querySelectorAll('video'), ...shadowVideos];
+    return [...liveVideos, ...shadowVideos];
   }
   const up = node => node.parentElement || node.getRootNode?.()?.host || null;
   const holds = (outer, inner) => { for (let n = inner; n; n = up(n)) if (n === outer) return true; return false; };
@@ -318,6 +326,7 @@
     return {top, left, right, bottom};
   }
   function videoAt(x, y) {
+    if (!liveVideos.length && !shadowVideos.length) { scanShadows(); return null; }
     const top = topAt(x, y);
     const hit = videoInRoot(document, x, y);
     if (hit && majorPlayer(hit) && belongs(hit, top)) return hit;
@@ -335,32 +344,37 @@
     if (overlay.parentNode !== parent && parent !== video) parent.append(overlay);
     if (button.offsetWidth) size = {w: button.offsetWidth, h: button.offsetHeight};
     const place = video?.isConnected && majorPlayer(video) && spot(video);
-    if (!place) { closePanel(); overlay.style.display = 'none'; return; }
+    if (!place) { closePanel(); hideOverlay(); return; }
     overlay.style.top = place.top + 'px';
     overlay.style.left = place.left + 'px';
   }
   function hide(delay = 250) {
     clearTimeout(hideTimer);
     hideTimer = setTimeout(() => {
-      if (panel.hidden && !overlay.matches(':hover') && !overlay.matches(':focus-within')) overlay.style.display = 'none';
+      if (panel.hidden && !overlay.matches(':hover') && !overlay.matches(':focus-within')) hideOverlay();
     }, delay);
   }
   // While the button is up, drop it as soon as its video disappears, hides or scrolls away (single-page sites swap videos).
   let opened = null; // the video, its address and the page when the quality menu opened
-  setInterval(() => {
-    // The page switched to another video (or another page) while the menu was open: close it, so a choice
-    // never downloads the previous video.
-    if (!panel.hidden && opened && (!opened.video.isConnected || opened.video.currentSrc !== opened.src || location.href !== opened.page)) {
-      closePanel(); overlay.style.display = 'none'; return;
-    }
-    if (overlay.style.display === 'none' || !panel.hidden) return;
-    if (!majorPlayer(video)) { overlay.style.display = 'none'; return; }
-    position();
-  }, 400);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) { closePanel(); overlay.style.display = 'none'; } });
+  function startWatch() {
+    if (watchTimer) return;
+    watchTimer = setInterval(() => {
+      // The page switched to another video (or another page) while the menu was open: close it, so a choice
+      // never downloads the previous video.
+      if (!panel.hidden && opened && (!opened.video.isConnected || opened.video.currentSrc !== opened.src || location.href !== opened.page)) {
+        closePanel(); hideOverlay(); return;
+      }
+      if (overlay.style.display === 'none' && panel.hidden) { stopWatch(); return; }
+      if (overlay.style.display === 'none' || !panel.hidden) return;
+      if (!majorPlayer(video)) { hideOverlay(); return; }
+      position();
+    }, 400);
+  }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { closePanel(); hideOverlay(); } });
   document.documentElement.addEventListener('pointerleave', () => hide(0));
   function onMove(e) {
     if (updateFrame) return;
+    if (!liveVideos.length && !shadowVideos.length && !domDirty) return;
     const x = e.clientX, y = e.clientY;
     updateFrame = requestAnimationFrame(() => {
       updateFrame = 0;
@@ -378,6 +392,7 @@
         video = found;
         clearTimeout(hideTimer);
         overlay.style.display = 'block';
+        startWatch();
         position();
       } else hide();
     });
