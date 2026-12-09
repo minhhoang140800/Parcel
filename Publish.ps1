@@ -148,7 +148,7 @@ if ($LASTEXITCODE -ne 0) { throw 'git push failed.' }
 # 6. If gh CLI is signed in locally, also create the GitHub Release immediately without waiting for CI
 $gh = (Get-Command gh.exe -ErrorAction SilentlyContinue).Source
 if ($gh) {
-    & $gh auth status *> $null
+    cmd /c "`"$gh`" auth status >nul 2>nul"
     if ($LASTEXITCODE -eq 0) {
         $relStage = Join-Path ([IO.Path]::GetTempPath()) ('Parcel-ghrel-' + [guid]::NewGuid().ToString('N'))
         try {
