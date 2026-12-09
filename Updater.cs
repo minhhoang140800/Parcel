@@ -14,21 +14,14 @@ using System.Windows.Forms;
 // Parcel-Setup.zip, verify SHA-256 and version, swap files next to the running EXE and restart.
 sealed partial class Parcel {
     const string Repo = "minhhoang140800/Parcel";
-    sealed class ReleaseOffer { public string Tag, Url, Sha256; }
     bool checkingUpdate, applyingUpdate;
     string offeredTag;
-    ReleaseOffer offeredInfo;
     DateTime nextAutoCheck = DateTime.UtcNow.AddSeconds(20);
 
     static Version CurrentVersion(){return typeof(Parcel).Assembly.GetName().Version;}
     static Version TagVersion(string tag){
         Version v;
         return tag!=null&&Regex.IsMatch(tag,@"^v\d+\.\d+\.\d+$")&&Version.TryParse(tag.Substring(1)+".0",out v)?v:null;
-    }
-    static bool TrustedUpdateUrl(string url){
-        return !String.IsNullOrEmpty(url)
-            &&(url.StartsWith("https://raw.githubusercontent.com/"+Repo+"/",StringComparison.OrdinalIgnoreCase)
-            ||url.StartsWith("https://github.com/"+Repo+"/",StringComparison.OrdinalIgnoreCase));
     }
     static string Fetch(string url,int timeout){
         var request=(HttpWebRequest)WebRequest.Create(url);
@@ -39,52 +32,19 @@ sealed partial class Parcel {
         using(var response=(HttpWebResponse)request.GetResponse())
         using(var reader=new StreamReader(response.GetResponseStream()))return reader.ReadToEnd();
     }
-    static ReleaseOffer ParseManifest(string json){
-        var d=Json.Deserialize<Dictionary<string,object>>(json);
-        string tag=Value(d,"tag"),url=Value(d,"url"),sha=Value(d,"sha256").Trim().ToLowerInvariant();
-        return TagVersion(tag)!=null&&Regex.IsMatch(sha,"^[0-9a-f]{64}$")&&TrustedUpdateUrl(url)
-            ?new ReleaseOffer{Tag=tag,Url=url,Sha256=sha}:null;
-    }
-    // Instant channel: release/update.json pushed directly to main is live at once without waiting for CI.
-    static ReleaseOffer ManifestOffer(){
+    // Latest release tag. The API is preferred; the web redirect works when the API rate limit is reached.
+    static string LatestTag(){
         try {
-            var meta=Json.Deserialize<Dictionary<string,object>>(Fetch("https://api.github.com/repos/"+Repo+"/contents/release/update.json",10000));
-            var b64=Value(meta,"content").Replace("\r","").Replace("\n","");
-            if(b64.Length>0){
-                var offer=ParseManifest(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(b64)));
-                if(offer!=null)return offer;
-            }
-        } catch(Exception){}
-        try {
-            var offer=ParseManifest(Fetch("https://raw.githubusercontent.com/"+Repo+"/main/release/update.json?t="+DateTime.UtcNow.Ticks,10000));
-            if(offer!=null)return offer;
-        } catch(Exception){}
-        return null;
-    }
-    static string RedirectReleaseTag(){
-        try {
-            var request=(HttpWebRequest)WebRequest.Create("https://github.com/"+Repo+"/releases/latest");
-            request.AllowAutoRedirect=false;request.UserAgent="Parcel";request.Timeout=12000;
-            using(var response=(HttpWebResponse)request.GetResponse()){
-                var m=Regex.Match(response.Headers["Location"]??"",@"/releases/tag/(v\d+\.\d+\.\d+)$");
-                if(m.Success&&TagVersion(m.Groups[1].Value)!=null)return m.Groups[1].Value;
-            }
-        } catch(Exception){}
-        return null;
-    }
-    // Latest release offer: picks whichever is newer between the instant branch manifest and GitHub Releases.
-    static ReleaseOffer LatestOffer(){
-        var manifest=ManifestOffer();
-        var relTag=RedirectReleaseTag();
-        if(relTag==null&&manifest==null){
-            try {
-                var d=Json.Deserialize<Dictionary<string,object>>(Fetch("https://api.github.com/repos/"+Repo+"/releases/latest",15000));
-                var tag=Value(d,"tag_name");
-                if(TagVersion(tag)!=null)relTag=tag;
-            } catch(Exception e){Log("UPDATE","API check failed: "+e.Message);}
+            var d=Json.Deserialize<Dictionary<string,object>>(Fetch("https://api.github.com/repos/"+Repo+"/releases/latest",15000));
+            var tag=Value(d,"tag_name");
+            if(TagVersion(tag)!=null)return tag;
+        } catch(Exception e){Log("UPDATE","API check failed: "+e.Message);}
+        var request=(HttpWebRequest)WebRequest.Create("https://github.com/"+Repo+"/releases/latest");
+        request.AllowAutoRedirect=false;request.UserAgent="Parcel";request.Timeout=15000;
+        using(var response=(HttpWebResponse)request.GetResponse()){
+            var m=Regex.Match(response.Headers["Location"]??"",@"/releases/tag/(v\d+\.\d+\.\d+)$");
+            if(m.Success)return m.Groups[1].Value;
         }
-        if(manifest!=null&&(relTag==null||TagVersion(manifest.Tag)>=TagVersion(relTag)))return manifest;
-        if(relTag!=null)return new ReleaseOffer{Tag=relTag};
         throw new IOException("Could not read the latest version from GitHub.");
     }
 
@@ -95,19 +55,18 @@ sealed partial class Parcel {
         checkingUpdate=true;
         if(!quiet)ShowUpdate("Checking for updates…",null);
         new Thread(()=>{
-            ReleaseOffer offer=null;string error=null;
-            try {offer=LatestOffer();} catch(Exception e){error=e.Message;Log("UPDATE",e.ToString());}
+            string tag=null,error=null;
+            try {tag=LatestTag();} catch(Exception e){error=e.Message;Log("UPDATE",e.ToString());}
             try{BeginInvoke(new Action(()=>{
                 checkingUpdate=false;
-                var tag=offer!=null?offer.Tag:null;
                 var version=TagVersion(tag);
                 if(error!=null||version==null){if(!quiet)ShowUpdate("Could not check for updates. Check the internet connection and try again.",null);return;}
                 if(version<=CurrentVersion()){
-                    offeredTag=null;offeredInfo=null;UpdateGuide();
+                    offeredTag=null;UpdateGuide();
                     if(!quiet){ShowUpdate("Parcel "+CurrentVersion().ToString(3)+" is the latest version.",null);UpdateHelperQuietly(true);}
                     return;
                 }
-                offeredInfo=offer;offeredTag=tag;UpdateGuide();
+                offeredTag=tag;UpdateGuide();
                 ShowUpdate("Parcel "+tag.Substring(1)+" is available.",tag);
             }));}catch(InvalidOperationException){}
         }){IsBackground=true}.Start();
@@ -122,7 +81,6 @@ sealed partial class Parcel {
     void ApplyUpdate(string tag){
         if(applyingUpdate)return;
         if(active.Count>0){ShowUpdate("Pause or finish the current downloads, then press Update again.",tag);return;}
-        var direct=offeredInfo!=null&&offeredInfo.Tag==tag?offeredInfo:null;
         applyingUpdate=true;updateBlocked=1;
         ShowUpdate("Downloading Parcel "+tag.Substring(1)+"…",null);
         new Thread(()=>{
@@ -134,15 +92,8 @@ sealed partial class Parcel {
                 string baseUrl="https://github.com/"+Repo+"/releases/download/"+tag+"/";
                 using(var client=new WebClient()){
                     client.Headers[HttpRequestHeader.UserAgent]="Parcel";
-                    string expected=null;
-                    if(direct!=null&&TrustedUpdateUrl(direct.Url)&&Regex.IsMatch(direct.Sha256??"","^[0-9a-f]{64}$")){
-                        try {client.DownloadFile(direct.Url,zip);expected=direct.Sha256;}
-                        catch(Exception e){Log("UPDATE","Direct package fallback: "+e.Message);DeleteQuietly(zip);}
-                    }
-                    if(expected==null){
-                        client.DownloadFile(baseUrl+"Parcel-Setup.zip",zip);
-                        expected=client.DownloadString(baseUrl+"Parcel-Setup.zip.sha256").Trim().Split(' ')[0].ToLowerInvariant();
-                    }
+                    client.DownloadFile(baseUrl+"Parcel-Setup.zip",zip);
+                    string expected=client.DownloadString(baseUrl+"Parcel-Setup.zip.sha256").Trim().Split(' ')[0].ToLowerInvariant();
                     string actual;
                     using(var sha=SHA256.Create())using(var f=File.OpenRead(zip))actual=BitConverter.ToString(sha.ComputeHash(f)).Replace("-","").ToLowerInvariant();
                     if(!Regex.IsMatch(expected,"^[0-9a-f]{64}$")||actual!=expected)throw new IOException("The downloaded update did not match its checksum.");

@@ -1,5 +1,10 @@
 name: Windows build
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
@@ -7,13 +12,61 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check if release assets already exist on GitHub
+        id: check
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $tag = $env:GITHUB_REF_NAME
+          } else {
+            $cs = Get-Content -LiteralPath 'Parcel.cs' -Raw
+            if ($cs -notmatch 'AssemblyFileVersion\("(\d+\.\d+\.\d+)\.0"\)') {
+              throw 'Could not read AssemblyFileVersion from Parcel.cs.'
+            }
+            $tag = 'v' + $Matches[1]
+          }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
+          function Has-ReleaseAssets($t) {
+            $prev = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            $json = gh release view $t --repo $env:GITHUB_REPOSITORY --json assets 2>$null
+            $code = $LASTEXITCODE
+            $ErrorActionPreference = $prev
+            if ($code -ne 0 -or !$json) { return $false }
+            $names = @(($json | ConvertFrom-Json).assets | ForEach-Object { $_.name })
+            return ($names -contains 'Parcel-Setup.zip') -and ($names -contains 'Parcel-Setup.zip.sha256')
+          }
+
+          $ready = Has-ReleaseAssets $tag
+          if (!$ready -and $env:GITHUB_REF -eq 'refs/heads/main') {
+            # Give local Publish.cmd a few seconds in case git push finished right before gh release create
+            Start-Sleep -Seconds 6
+            $ready = Has-ReleaseAssets $tag
+          }
+
+          if ($ready) {
+            Write-Host "Release $tag already has Parcel-Setup.zip & checksum on GitHub. Skipping redundant CI build."
+            "skip=true" >> $env:GITHUB_OUTPUT
+          } else {
+            Write-Host "Release $tag has no pre-uploaded assets yet. Running fallback CI build."
+            "skip=false" >> $env:GITHUB_OUTPUT
+          }
+
       - name: Compile Parcel
+        if: steps.check.outputs.skip != 'true'
         shell: pwsh
         run: |
           $compiler = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
           & $compiler /nologo /target:winexe /optimize+ /codepage:65001 /win32icon:Parcel.ico /out:Parcel.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:Microsoft.VisualBasic.dll /r:System.Security.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Management.dll /r:lib\Microsoft.Web.WebView2.Core.dll /r:lib\Microsoft.Web.WebView2.WinForms.dll /resource:ui.html,ui.html /resource:lib\Microsoft.Web.WebView2.Core.dll,Microsoft.Web.WebView2.Core.dll /resource:lib\Microsoft.Web.WebView2.WinForms.dll,Microsoft.Web.WebView2.WinForms.dll /resource:lib\WebView2Loader.dll,WebView2Loader.dll Parcel.cs Setup.cs Updater.cs Profiles.cs WebUi.cs Peer.cs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Validate Chrome extension
+        if: steps.check.outputs.skip != 'true'
         shell: pwsh
         run: |
           Get-ChildItem extension\*.js | ForEach-Object {
@@ -21,35 +74,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
-      - name: Publish fast setup release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $version = (Get-Item Parcel.exe).VersionInfo.FileVersion
-          if ($version -notmatch '^\d+\.\d+\.\d+\.0$') { throw 'Unexpected executable version.' }
-          $tag = 'v' + $version.Substring(0, $version.Length - 2)
-          $tag | Set-Content ReleaseTag.txt -Encoding ascii
-          $prebuilt = Join-Path 'release' "Parcel-Setup-$tag.zip"
-          if (Test-Path -LiteralPath $prebuilt) {
-            Copy-Item -LiteralPath $prebuilt -Destination 'Parcel-Setup.zip' -Force
-          } else {
-            $setup = Join-Path $env:RUNNER_TEMP 'Parcel'
-            New-Item -ItemType Directory $setup -Force | Out-Null
-            Copy-Item Parcel.exe,Update.ps1,README.md,'HUONG DAN.txt' -Destination $setup
-            Copy-Item extension -Destination $setup -Recurse
-            Compress-Archive -Path $setup -DestinationPath Parcel-Setup.zip -Force
-          }
-          (Get-FileHash Parcel-Setup.zip -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content Parcel-Setup.zip.sha256 -Encoding ascii
-          gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName *> $null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create $tag Parcel-Setup.zip Parcel-Setup.zip.sha256 --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --generate-notes
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-
       - name: Fetch and verify video helpers
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: steps.check.outputs.skip != 'true' && github.event_name != 'pull_request'
         shell: pwsh
         run: |
           function Fetch-Verified($url, $path, $hash) {
@@ -78,14 +104,32 @@ jobs:
           & ./tools/deno.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Attach full Windows bundle to release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Package and publish fallback release
+        if: steps.check.outputs.skip != 'true' && github.event_name != 'pull_request'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = (Get-Content ReleaseTag.txt -Raw).Trim()
+          $version = (Get-Item Parcel.exe).VersionInfo.FileVersion
+          if ($version -notmatch '^\d+\.\d+\.\d+\.0$') { throw 'Unexpected executable version.' }
+          $tag = 'v' + $version.Substring(0, $version.Length - 2)
           Compress-Archive -Path Parcel.exe,Update.ps1,extension,tools,README.md -DestinationPath Parcel-Windows.zip -Force
           (Get-FileHash Parcel-Windows.zip -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content Parcel-Windows.zip.sha256 -Encoding ascii
-          gh release upload $tag Parcel-Windows.zip Parcel-Windows.zip.sha256 --repo $env:GITHUB_REPOSITORY --clobber
+          $setup = Join-Path $env:RUNNER_TEMP 'Parcel'
+          New-Item -ItemType Directory $setup -Force | Out-Null
+          Copy-Item Parcel.exe,Update.ps1,README.md,'HUONG DAN.txt' -Destination $setup
+          Copy-Item extension -Destination $setup -Recurse
+          Compress-Archive -Path $setup -DestinationPath Parcel-Setup.zip -Force
+          (Get-FileHash Parcel-Setup.zip -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content Parcel-Setup.zip.sha256 -Encoding ascii
+
+          $prev = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName 2>$null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prev
+          if ($exists) {
+            gh release upload $tag Parcel-Setup.zip Parcel-Setup.zip.sha256 Parcel-Windows.zip Parcel-Windows.zip.sha256 --repo $env:GITHUB_REPOSITORY --clobber
+          } else {
+            gh release create $tag Parcel-Setup.zip Parcel-Setup.zip.sha256 Parcel-Windows.zip Parcel-Windows.zip.sha256 --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --generate-notes
+          }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

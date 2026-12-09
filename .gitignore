@@ -3,7 +3,8 @@
 !lib/*.dll
 *.pdb
 *.zip
-!release/*.zip
+*.sha256
+dist/
 *.log
 *.log.previous
 *.part
