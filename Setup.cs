@@ -134,6 +134,7 @@ sealed partial class Parcel {
     void PrepareMachine(){
         new Thread(()=>{
             UnblockFiles();
+            RepairStartup();
             List<string> found=new List<string>();
             try {found=DetectExtensionIds();} catch(Exception e){Log("CONNECT",e.Message);}
             try {RegisterHost(KnownIds().Concat(found));Log("CONNECT","Browser link registered");}

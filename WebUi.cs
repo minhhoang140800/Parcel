@@ -167,13 +167,12 @@ sealed partial class Parcel {
         if(offeredTag!=null&&!applyingUpdate){bannerKind="update";banner="Parcel "+offeredTag.Substring(1)+" is available. It installs in a few seconds and reopens by itself.";}
         else if(helperBusy){bannerKind="helpers";banner=(helperStatus??"Preparing video helpers")+" · one-time download of yt-dlp, Deno and FFmpeg";}
         else if(!extensionLoaded&&profiles.Count>0){bannerKind="setup";banner="Connect Parcel to Chrome: open Settings and press Add next to a Chrome profile.";}
-        string startup=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"Parcel.lnk");
         web.Post(Json.Serialize(new {
             type="state",version=CurrentVersion().ToString(3),
             jobs=jobs.Where(j=>!IsOff(j.Profile)).Reverse().Select(JobView).ToArray(), // newest first
             tabs,profiles=cards,addable=others,
             banner,bannerKind,updateMessage,offered=offeredTag,applying=applyingUpdate,
-            settings=new {parallel=Parallel(),connections=AutoConnections()?0:Connections(),startup=File.Exists(startup),notify=!prefs.Quiet,minSize=prefs.MinSizeMB}
+            settings=new {parallel=Parallel(),connections=AutoConnections()?0:Connections(),startup=StartupEnabled(),notify=!prefs.Quiet,minSize=prefs.MinSizeMB}
         }));
     }
 
@@ -272,19 +271,55 @@ sealed partial class Parcel {
             PrefFor(dir).Folder=pick.SelectedPath;SavePrefs();Draw();
         }
     }
-    void SetStartup(bool on){
-        string startup=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"Parcel.lnk");
+    bool? startupCached;
+    static string StartupLink(){
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"Parcel.lnk");
+    }
+    static string ShortcutTarget(string lnk){
         try {
-            if(on){
-                Type type=Type.GetTypeFromProgID("WScript.Shell");
-                object shell=Activator.CreateInstance(type);
-                var flags=BindingFlags.InvokeMethod;
-                object link=type.InvokeMember("CreateShortcut",flags,null,shell,new object[]{startup});
-                var lt=link.GetType();
-                lt.InvokeMember("TargetPath",BindingFlags.SetProperty,null,link,new object[]{Application.ExecutablePath});
-                lt.InvokeMember("Arguments",BindingFlags.SetProperty,null,link,new object[]{"--tray"});
-                lt.InvokeMember("Save",flags,null,link,null);
-            } else if(File.Exists(startup))File.Delete(startup);
-        } catch(Exception err){ShowToast(err.Message);}
+            if(!File.Exists(lnk))return null;
+            Type type=Type.GetTypeFromProgID("WScript.Shell");
+            object shell=Activator.CreateInstance(type);
+            object link=type.InvokeMember("CreateShortcut",BindingFlags.InvokeMethod,null,shell,new object[]{lnk});
+            return Convert.ToString(link.GetType().InvokeMember("TargetPath",BindingFlags.GetProperty,null,link,null));
+        } catch(Exception){return null;}
+    }
+    static bool IsStartupValid(){
+        string target=ShortcutTarget(StartupLink());
+        return !String.IsNullOrEmpty(target)&&String.Equals(target,Application.ExecutablePath,StringComparison.OrdinalIgnoreCase)&&File.Exists(target);
+    }
+    bool StartupEnabled(){
+        if(!startupCached.HasValue)startupCached=IsStartupValid();
+        return startupCached.Value;
+    }
+    static void WriteStartupLink(string startup){
+        Type type=Type.GetTypeFromProgID("WScript.Shell");
+        object shell=Activator.CreateInstance(type);
+        var flags=BindingFlags.InvokeMethod;
+        object link=type.InvokeMember("CreateShortcut",flags,null,shell,new object[]{startup});
+        var lt=link.GetType();
+        lt.InvokeMember("TargetPath",BindingFlags.SetProperty,null,link,new object[]{Application.ExecutablePath});
+        lt.InvokeMember("WorkingDirectory",BindingFlags.SetProperty,null,link,new object[]{Path.GetDirectoryName(Application.ExecutablePath)});
+        lt.InvokeMember("Arguments",BindingFlags.SetProperty,null,link,new object[]{"--tray"});
+        lt.InvokeMember("Save",flags,null,link,null);
+    }
+    // Self-heals Parcel.lnk when the app folder was moved or renamed, just like RegisterHost does for Chrome.
+    void RepairStartup(){
+        if(!String.IsNullOrEmpty(Environment.GetEnvironmentVariable("PARCEL_DATA")))return;
+        string startup=StartupLink();
+        if(!File.Exists(startup)||IsStartupValid()){startupCached=IsStartupValid();return;}
+        try {
+            WriteStartupLink(startup);
+            startupCached=true;
+            Log("STARTUP","Updated startup shortcut to "+Application.ExecutablePath);
+        } catch(Exception e){startupCached=false;Log("STARTUP",e.Message);}
+    }
+    void SetStartup(bool on){
+        string startup=StartupLink();
+        try {
+            if(on)WriteStartupLink(startup);
+            else if(File.Exists(startup))File.Delete(startup);
+            startupCached=IsStartupValid();
+        } catch(Exception err){startupCached=null;ShowToast(err.Message);}
     }
 }
