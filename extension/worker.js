@@ -17,7 +17,11 @@ async function instanceId() {
 }
 async function native(message) {
   const reply = await chrome.runtime.sendNativeMessage(host, {...message, instance: await instanceId()});
-  if (message.op === 'ping' && reply) await chrome.storage.session.set({off: reply.off === true, offCheckedAt: Date.now(), minSize: Number(reply.minSize) || 0});
+  if (reply && (message.op === 'ping' || reply.minSize !== undefined)) {
+    const patch = {minSize: Number(reply.minSize) || 0, offCheckedAt: Date.now()};
+    if (reply.off !== undefined) patch.off = reply.off === true;
+    await chrome.storage.session.set(patch);
+  }
   if (!reply?.ok) throw new Error(reply?.error || 'Parcel did not respond.');
   return reply;
 }
@@ -47,12 +51,12 @@ function cleanTitle(title) {
 }
 
 // context = the Referer and Origin Chrome itself sent when the player loaded this address (see onSendHeaders).
-async function send(url, name, page, video = false, height = 0, extra = [], context = {}, capture = false) {
+async function send(url, name, page, video = false, height = 0, extra = [], context = {}, capture = false, size = 0) {
   if (!http(url) && !peer(url)) throw new Error('This address cannot be downloaded.');
   const {folder = ''} = await chrome.storage.local.get('folder');
   const cookies = youtube(url) ? '' : await cookiesFor([url, page, context.referer, ...extra]);
   const duration = Number.isFinite(context.duration) && context.duration > 0 ? Math.round(context.duration) : 0;
-  return native({op:'download', url, name, page, video, folder, height, cookies, agent:navigator.userAgent, duration, capture, ...headersOf(context)});
+  return native({op:'download', url, name, page, video, folder, height, cookies, agent:navigator.userAgent, duration, capture, size, ...headersOf(context)});
 }
 function headersOf(context) {
   return {referer: http(context?.referer) ? context.referer : '', origin: /^https?:\/\/[^/]+$/i.test(context?.origin || '') ? context.origin : ''};
@@ -118,7 +122,7 @@ chrome.webRequest.onHeadersReceived.addListener(details => {
     if (attachments.size > 256) attachments.delete(attachments.keys().next().value);
     // A page or frame load that is a file: Chrome is about to start a download. Hide Chrome's download bubble now
     // so the file goes straight to Parcel without flashing in Chrome (like IDM). Media and XHR are not downloads.
-    if (/^(main_frame|sub_frame|other)$/.test(details.type) && quick.capture && !quick.off && !(quick.minSize > 0 && size > 0 && size < quick.minSize)) hideChromeUi();
+    if (/^(main_frame|sub_frame|other)$/.test(details.type) && quick.capture && !quick.off && !(quick.minSize > 0 && size < quick.minSize)) hideChromeUi();
   }
 }, {urls:['http://*/*','https://*/*']}, ['responseHeaders']);
 
@@ -355,33 +359,31 @@ async function takeOver(item) {
   // than the minimum size set in Parcel Settings.
   const name = item.filename?.split(/[\\/]/).pop() || seen.name || '';
   const size = item.totalBytes > 0 ? item.totalBytes : item.fileSize > 0 ? item.fileSize : seen.size || 0;
-  if (size > 0) {
-    let {minSize = quick.minSize, offCheckedAt = 0} = await chrome.storage.session.get(['minSize', 'offCheckedAt']);
-    if (Date.now() - offCheckedAt > 60000) {
-      try {
-        const reply = await chrome.runtime.sendNativeMessage(host, {op: 'ping', instance: await instanceId()});
-        minSize = Number(reply?.minSize) || 0;
-        chrome.storage.session.set({off: reply?.off === true, offCheckedAt: Date.now(), minSize}).catch(() => {});
-      } catch {}
-    }
-    quick.minSize = minSize;
-    if (minSize > 0 && size < minSize) return;
+  let {minSize = quick.minSize, offCheckedAt = 0} = await chrome.storage.session.get(['minSize', 'offCheckedAt']);
+  if (Date.now() - offCheckedAt > 60000) {
+    try {
+      const reply = await chrome.runtime.sendNativeMessage(host, {op: 'ping', instance: await instanceId()});
+      minSize = Number(reply?.minSize) || 0;
+      chrome.storage.session.set({off: reply?.off === true, offCheckedAt: Date.now(), minSize}).catch(() => {});
+    } catch {}
   }
+  quick.minSize = minSize;
+  if (minSize > 0 && size < minSize) return;
   // Mark first, pause second: a reload or a stopped worker must never leave the download paused (resumeOrphans).
   handing++;
   try {
     await markHanding(item.id, true);
     try { await chrome.downloads.pause(item.id); } catch { return; }
-    try { await handOver(item, url, name); }
+    try { await handOver(item, url, name, size); }
     catch { await chrome.downloads.resume(item.id).catch(() => {}); }
   } finally {
     handing--;
     await markHanding(item.id, false).catch(() => {});
   }
 }
-async function handOver(item, url, name) {
+async function handOver(item, url, name, size = 0) {
   let reply;
-  try { reply = await send(url, name, item.referrer || '', false, 0, [], {}, true); }
+  try { reply = await send(url, name, item.referrer || '', false, 0, [], {}, true, size); }
   catch { await chrome.downloads.resume(item.id).catch(() => {}); return; }
   // Chrome's paused copy is dropped only once Parcel is really receiving the file. If the address worked only
   // once, or Parcel gets a page or an error, Chrome resumes its own download instead.

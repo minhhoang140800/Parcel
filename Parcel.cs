@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.7.10.0")]
+[assembly: System.Reflection.AssemblyVersion("1.7.11.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.7.10.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.7.11.0")]
 
 sealed class Job {
     public string Id {get;set;}
@@ -195,8 +195,16 @@ sealed partial class Parcel : Form {
             ProfilePref pref;
             bool off=profile.Length>0&&stored.Profiles!=null&&stored.Profiles.TryGetValue(profile,out pref)&&pref.Off;
             if(off&&(op=="download"||op=="formats"))throw new InvalidOperationException("Parcel is turned off for this Chrome profile. Turn it on in Parcel Settings.");
+            long minBytes=(long)Math.Max(0,stored.MinSizeMB)*1024*1024;
             if(op=="download") {
                 if(!Addable(Value(d,"url"))) throw new InvalidDataException("Invalid URL");
+                if(Value(d,"capture")=="True"&&minBytes>0){
+                    long size;
+                    if(!Int64.TryParse(Value(d,"size"),out size)||size<minBytes){
+                        Reply(output,new {ok=false,error="Below minimum file size.",minSize=minBytes});
+                        return;
+                    }
+                }
                 // Cookies never reach the disk in plain text.
                 d["cookies"]=Protect(Value(d,"cookies"));
                 string id=Guid.NewGuid().ToString("N");
@@ -206,7 +214,7 @@ sealed partial class Parcel : Form {
                 // The queue file waits in the inbox; a closed Parcel starts quietly in the tray and picks it up.
                 StartIfNeeded("--tray");
                 Log("CHROME",op);
-                Reply(output,new {ok=true,id});
+                Reply(output,new {ok=true,id,minSize=minBytes});
                 return;
             } else if(op=="formats") {
                 string url=Value(d,"url");
@@ -664,6 +672,9 @@ sealed partial class Parcel : Form {
             } else {
                 if(offset>0)throw new IOException(j.Relinked?"The new link's server cannot continue a download. Add it as a separate download."
                     :"The server did not confirm the original file can be resumed. Use Change link with a fresh link, or add the new URL as a separate download.");
+                long minBytes=(long)Math.Max(0,prefs.MinSizeMB)*1024*1024;
+                if(j.Captured&&minBytes>0&&response.ContentLength<minBytes)
+                    throw new IOException("Smaller than the minimum file size. Chrome keeps the download.");
                 Interlocked.Exchange(ref r.Total,response.ContentLength);
             }
             var etag=response.Headers["ETag"];
