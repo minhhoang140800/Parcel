@@ -305,21 +305,24 @@
     if (element === v) return true;
     let common = element;
     for (; common && !holds(common, v); common = up(common)) {
-      const place = getComputedStyle(common).position;
-      if (place === 'fixed' || place === 'sticky') return false;
+      const cs = getComputedStyle(common);
+      if (cs.position === 'fixed' || cs.position === 'sticky') return false;
+      if (common.tagName === 'DIALOG' || common.getAttribute?.('role') === 'dialog' || common.getAttribute?.('aria-modal') === 'true') return false;
     }
-    if (!common) return false;
+    if (!common || common === document.body || common === document.documentElement) return false;
     const player = [];
-    for (let n = up(v); n && player.length < 4 && n !== document.body && n !== document.documentElement; n = up(n)) player.push(n);
+    // Vertical reel players (YouTube Shorts, Reels) wrap <video> 6-9 levels deep under the card + overlay container.
+    for (let n = up(v); n && player.length < 10 && n !== document.body && n !== document.documentElement; n = up(n)) player.push(n);
     if (common === element) return true;
-    // Controls live inside the player box; a page dialog that only shares <body> with the video does not count.
     if (!player.includes(common)) return false;
-    // A dialog or panel that shares a parent with the player still spills outside the player box; controls do not.
+    // Controls live inside the player box; a page dialog that spills outside the player box does not.
     const e = element.getBoundingClientRect();
-    return [v, ...player].some(n => {
+    if ([v, ...player.slice(0, 5)].some(n => {
       const b = n.getBoundingClientRect();
-      return e.left >= b.left - 2 && e.right <= b.right + 2 && e.top >= b.top - 2 && e.bottom <= b.bottom + 2;
-    });
+      return e.left >= b.left - 12 && e.right <= b.right + 12 && e.top >= b.top - 12 && e.bottom <= b.bottom + 12;
+    })) return true;
+    const es = getComputedStyle(element);
+    return es.backgroundColor === 'rgba(0, 0, 0, 0)' && es.backgroundImage === 'none' && common.getElementsByTagName?.('video')?.length === 1;
   }
   // The window and every scroll box around the video cut off what can be seen.
   function clipBox(v) {
@@ -334,23 +337,30 @@
     }
     return {top, right, bottom, left};
   }
-  // The button is pinned to the video's top-right corner and moves with it. When anything covers or cuts off
-  // the spot it needs (a header, dialog, scroll edge), there is no spot and the button stays hidden.
+  // The button is pinned to the video's top-right corner and steps down below top-right player pills (like Shorts' CC/menu).
   let size = {w: 112, h: 32};
-  function spot(v) {
-    const r = v.getBoundingClientRect(), c = clipBox(v);
-    const top = r.top + 10, right = r.right - 10, left = right - size.w, bottom = top + size.h;
+  function probeSpot(v, r, c, offsetY) {
+    const top = r.top + offsetY, right = r.right - 10, left = right - size.w, bottom = top + size.h;
     if (left < Math.max(c.left, r.left) || top < c.top || right > c.right || bottom > Math.min(c.bottom, r.bottom)) return null;
-    // Probe the whole button area on a fine grid so a thin bar between sample points cannot slip through.
     const seen = new Map();
+    let hitsControl = false;
     for (let y = top + 2; y <= bottom - 2; y += Math.max(4, (size.h - 4) / 3)) {
       for (let x = left + 2; x <= right - 2 + 0.5; x += 6) {
         const element = topAt(Math.min(x, right - 2), y);
         if (!seen.has(element)) seen.set(element, belongs(v, element));
         if (!seen.get(element)) return null;
+        if (!hitsControl && element && element !== v && element.closest?.('button,[role="button"],a[href],yt-icon-button,ytd-menu-renderer')) hitsControl = true;
       }
     }
-    return {top, left, right, bottom};
+    return {top, left, right, bottom, hitsControl};
+  }
+  function spot(v) {
+    const r = v.getBoundingClientRect(), c = clipBox(v);
+    const primary = probeSpot(v, r, c, 10);
+    if (primary && !primary.hitsControl) return primary;
+    const below = probeSpot(v, r, c, 56);
+    if (below && !below.hitsControl) return below;
+    return primary || below;
   }
   function videoAt(x, y) {
     if (!liveVideos.length && !shadowVideos.length) { scanShadows(); return null; }
@@ -412,8 +422,8 @@
       // Show only when the pointer is in the top-right corner of the player, where the button sits.
       if (found) {
         const b = found.getBoundingClientRect();
-        const place = x >= Math.min(b.right, innerWidth) - 175 && y <= b.top + 75 && spot(found);
-        if (!place || !(x >= place.right - 155 && x <= place.right + 18 && y >= place.top - 18 && y <= place.top + 55)) found = null;
+        const place = x >= Math.min(b.right, innerWidth) - 185 && y <= b.top + 125 && spot(found);
+        if (!place || !(x >= place.left - 45 && x <= place.right + 18 && y >= Math.min(b.top, place.top - 18) && y <= place.bottom + 24)) found = null;
       }
       if (found) {
         video = found;

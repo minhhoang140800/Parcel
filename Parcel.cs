@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.7.12.0")]
+[assembly: System.Reflection.AssemblyVersion("1.7.13.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.7.12.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.7.13.0")]
 
 sealed class Job {
     public string Id {get;set;}

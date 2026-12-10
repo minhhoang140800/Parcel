@@ -576,9 +576,8 @@ function readYouTubePlayer(targetUrl) {
     const u = new URL(targetUrl);
     const wantId = u.searchParams.get('v') || (/\/(shorts|embed|live)\/([\w-]+)/.exec(u.pathname) || [])[2] || '';
     const map = {highres: 4320, hd2880: 2880, hd2160: 2160, hd1440: 1440, hd1080: 1080, hd720: 720, large: 480, medium: 360, small: 240, tiny: 144};
-    for (const id of ['movie_player', 'shorts-player', 'c4-player']) {
-      const p = document.getElementById(id);
-      if (!p) continue;
+    const players = [...new Set([...document.querySelectorAll('#shorts-player, #movie_player, #c4-player, .html5-video-player')])];
+    for (const p of players) {
       const vid = p.getVideoData?.()?.video_id;
       if (wantId && vid && vid !== wantId) continue;
       const resp = p.getPlayerResponse?.();
@@ -587,7 +586,9 @@ function readYouTubePlayer(targetUrl) {
         const heights = [...new Set(fmts.map(f => Number(f.height) || 0).filter(h => h > 0))].sort((a, b) => b - a);
         if (heights.length) return heights;
       }
-      if (!wantId || vid === wantId) {
+      const v = p.querySelector?.('video');
+      const landscape = !v || !v.videoHeight || v.videoWidth >= v.videoHeight;
+      if (landscape && (!wantId || vid === wantId)) {
         const levels = (p.getAvailableQualityLevels?.() || []).map(l => map[l] || 0).filter(h => h > 0);
         if (levels.length) return [...new Set(levels)].sort((a, b) => b - a);
       }

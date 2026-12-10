@@ -22,6 +22,9 @@ sealed partial class Parcel {
         public string[] Files; // entries to take from a ZIP, or null for a direct EXE
         public bool ExtractTree; // unpack full yt-dlp_win.zip (yt-dlp.exe + _internal) to skip PyInstaller unpack delay
     }
+    // Aria2 must be initialized above Helpers (Setup.cs compiles before Peer.cs).
+    static readonly Helper Aria2 = new Helper{Name="aria2",Url="https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip",
+        Sha256="67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288",Files=new[]{"aria2c.exe","COPYING"}};
     // Same pinned versions and checksums as the release workflow.
     static readonly Helper[] Helpers = {
         new Helper{Name="yt-dlp",Url="https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp_win.zip",
@@ -34,6 +37,7 @@ sealed partial class Parcel {
     };
     static string HelperFile(Helper h){return h.ExtractTree?"yt-dlp.exe":h.Files==null?h.Exe??"yt-dlp.exe":h.Files[0];}
     static bool HelperReady(Helper h){
+        if(h==null)return true;
         return h.ExtractTree?(File.Exists(VideoTool("yt-dlp.exe"))&&Directory.Exists(VideoTool("_internal"))):File.Exists(VideoTool(HelperFile(h)));
     }
     static bool HelpersReady(){return Helpers.All(HelperReady);}

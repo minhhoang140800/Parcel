@@ -12,8 +12,6 @@ using System.Threading;
 // BitTorrent, magnet and FTP go through aria2; eD2k goes through Kelpie. Both helpers are fetched the first time
 // such a link is downloaded, so people who never use them do not download them.
 sealed partial class Parcel {
-    static readonly Helper Aria2=new Helper{Name="aria2",Url="https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip",
-        Sha256="67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288",Files=new[]{"aria2c.exe","COPYING"}};
     static readonly Helper[] MuleHelpers={
         new Helper{Name="Kelpie",Url="https://github.com/XiaoYouChR/Kelpie/releases/download/v0.2.0/kelpie-windows-amd64.exe",
             Sha256="107749a8306bc96ab2310f8af096e1561bc727f744885893c1d6877ba9120d6d",Exe="kelpie.exe"},
