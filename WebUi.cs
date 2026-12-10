@@ -165,7 +165,7 @@ sealed partial class Parcel {
         var tabs=cards.Select(c=>(object)new {dir=c.dir,name=c.name}).ToList();
         string banner=null,bannerKind=null;
         if(offeredTag!=null&&!applyingUpdate){bannerKind="update";banner="Parcel "+offeredTag.Substring(1)+" is available. It installs in a few seconds and reopens by itself.";}
-        else if(helperBusy){bannerKind="helpers";banner=(helperStatus??"Preparing video helpers")+" · one-time download of yt-dlp, Deno and FFmpeg";}
+        else if(helperBusy&&!File.Exists(VideoTool("yt-dlp.exe"))){bannerKind="helpers";banner=(helperStatus??"Preparing video helpers")+" · one-time download of yt-dlp, Deno and FFmpeg";}
         else if(!extensionLoaded&&profiles.Count>0){bannerKind="setup";banner="Connect Parcel to Chrome: open Settings and press Add next to a Chrome profile.";}
         web.Post(Json.Serialize(new {
             type="state",version=CurrentVersion().ToString(3),

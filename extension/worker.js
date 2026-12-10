@@ -563,6 +563,45 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     });
 });
 
+const formatJobs = new Map();
+function fetchNativeFormats(key, payload) {
+  if (formatJobs.has(key)) return formatJobs.get(key);
+  const work = native(payload).finally(() => formatJobs.delete(key));
+  formatJobs.set(key, work);
+  return work;
+}
+// Reads exact YouTube resolutions directly from the live page player in a few milliseconds (no yt-dlp wait).
+function readYouTubePlayer(targetUrl) {
+  try {
+    const u = new URL(targetUrl);
+    const wantId = u.searchParams.get('v') || (/\/(shorts|embed|live)\/([\w-]+)/.exec(u.pathname) || [])[2] || '';
+    const map = {highres: 4320, hd2880: 2880, hd2160: 2160, hd1440: 1440, hd1080: 1080, hd720: 720, large: 480, medium: 360, small: 240, tiny: 144};
+    for (const id of ['movie_player', 'shorts-player', 'c4-player']) {
+      const p = document.getElementById(id);
+      if (!p) continue;
+      const vid = p.getVideoData?.()?.video_id;
+      if (wantId && vid && vid !== wantId) continue;
+      const resp = p.getPlayerResponse?.();
+      if (resp && (!wantId || !resp.videoDetails?.videoId || resp.videoDetails.videoId === wantId)) {
+        const fmts = [...(resp.streamingData?.adaptiveFormats || []), ...(resp.streamingData?.formats || [])];
+        const heights = [...new Set(fmts.map(f => Number(f.height) || 0).filter(h => h > 0))].sort((a, b) => b - a);
+        if (heights.length) return heights;
+      }
+      if (!wantId || vid === wantId) {
+        const levels = (p.getAvailableQualityLevels?.() || []).map(l => map[l] || 0).filter(h => h > 0);
+        if (levels.length) return [...new Set(levels)].sort((a, b) => b - a);
+      }
+    }
+    const init = window.ytInitialPlayerResponse;
+    if (init && (!wantId || init.videoDetails?.videoId === wantId)) {
+      const fmts = [...(init.streamingData?.adaptiveFormats || []), ...(init.streamingData?.formats || [])];
+      const heights = [...new Set(fmts.map(f => Number(f.height) || 0).filter(h => h > 0))].sort((a, b) => b - a);
+      if (heights.length) return heights;
+    }
+  } catch {}
+  return [];
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   if (sender.id !== chrome.runtime.id || sender.tab?.incognito) return;
   (async () => {
@@ -589,8 +628,20 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
       const page = msg.kind === 'stream' ? framePage : topPage;
       const frame = sender.tab ? sender.frameId : msg.frame;
       const context = msg.kind === 'stream' ? await contextFor(tabId, msg.url, frame) : {};
-      const cookies = youtube(msg.url) ? '' : await cookiesFor([msg.url, page, topPage, context.referer]);
-      return native({op:'formats', url:msg.url, page, cookies, agent:navigator.userAgent, ...headersOf(context)});
+      const isYt = youtube(msg.url);
+      const cookies = isYt ? '' : await cookiesFor([msg.url, page, topPage, context.referer]);
+      const payload = {op:'formats', url:msg.url, page, cookies, agent:navigator.userAgent, ...headersOf(context)};
+      if (isYt && tabId !== undefined) {
+        try {
+          const [res] = await chrome.scripting.executeScript({target:{tabId}, world:'MAIN', func:readYouTubePlayer, args:[msg.url]});
+          if (res?.result?.length) {
+            // Warm Parcel's info.json cache in the background while returning resolutions at once.
+            fetchNativeFormats(msg.url, payload).catch(() => {});
+            return {ok:true, heights:res.result};
+          }
+        } catch {}
+      }
+      return fetchNativeFormats(msg.url, payload);
     }
     if (msg.op === 'video') {
       const page = msg.kind === 'stream' ? framePage : topPage;

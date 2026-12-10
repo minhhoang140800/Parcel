@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.7.11.0")]
+[assembly: System.Reflection.AssemblyVersion("1.7.12.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.7.11.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.7.12.0")]
 
 sealed class Job {
     public string Id {get;set;}
@@ -68,6 +68,7 @@ sealed class Run {
     public volatile string Note;
     // Paused only to take a new link: queue it again once it has stopped.
     public bool ResumeAfter;
+    public CookieContainer Cookies;
 }
 
 sealed class Prefs {
@@ -161,8 +162,11 @@ sealed partial class Parcel : Form {
             Application.ThreadException+=(sender,e)=>Log("UI",e.Exception.ToString());
             AppDomain.CurrentDomain.UnhandledException+=(sender,e)=>Log("CRASH",Convert.ToString(e.ExceptionObject));
             Log("START","Parcel "+typeof(Parcel).Assembly.GetName().Version.ToString(3));
-            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
+            try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)12288; }
+            catch { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; }
             ServicePointManager.DefaultConnectionLimit = 1024; // default is 2 per server, too few for split downloads
+            ServicePointManager.Expect100Continue = false;
+            ServicePointManager.UseNagleAlgorithm = false;
             try {PrepareWebView();} catch(Exception e){Log("UI",e.ToString());}
             var window=new Parcel(args.Contains("--tray"));
             if(args.Contains("--updated")||args.Contains("--update-failed"))window.Shown+=(sender,e)=>window.ShowUpdateToast(args.Contains("--updated"));
@@ -635,7 +639,7 @@ sealed partial class Parcel : Form {
         return jar;
     }
     const string BrowserAgent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-    HttpWebRequest NewRequest(Job j){
+    HttpWebRequest NewRequest(Job j,CookieContainer cookies=null){
         var request=(HttpWebRequest)WebRequest.Create(j.Url);
         request.Timeout=20000;request.ReadWriteTimeout=30000;
         request.AutomaticDecompression=DecompressionMethods.None;
@@ -643,11 +647,12 @@ sealed partial class Parcel : Form {
         else if(HttpUrl(j.Page))request.Referer=j.Page;
         if(j.Origin!=null)request.Headers["Origin"]=j.Origin;
         request.UserAgent=String.IsNullOrEmpty(j.Agent)?BrowserAgent:j.Agent;
-        request.CookieContainer=CookieJar(Unprotect(j.Cookies))??new CookieContainer();
+        request.CookieContainer=cookies??CookieJar(Unprotect(j.Cookies))??new CookieContainer();
         return request;
     }
     void Transfer(Run r) {
         var j=r.Job;
+        if(r.Cookies==null)r.Cookies=CookieJar(Unprotect(j.Cookies))??new CookieContainer();
         string partial=j.Path+".part";
         // A file split over several connections resumes from its progress map. Without a usable map its .part
         // has gaps, so the length of the file says nothing: start again from byte 0.
@@ -658,7 +663,7 @@ sealed partial class Parcel : Form {
         }
         long offset=File.Exists(partial)?new FileInfo(partial).Length:0;
         if(offset>0&&String.IsNullOrEmpty(j.Validator)&&!j.Relinked)throw new IOException("The server did not provide a resume validator. Add the URL again to restart.");
-        var request=NewRequest(j);
+        var request=NewRequest(j,r.Cookies);
         // A new link comes from another server with its own ETag; the file size proves it is the same file.
         if(offset>0){request.AddRange(offset);if(!j.Relinked)request.Headers["If-Range"]=j.Validator;}
         using(var response=(HttpWebResponse)request.GetResponse()){
@@ -755,19 +760,51 @@ sealed partial class Parcel : Form {
         return file;
     }
     static void DeleteQuietly(string file){try{if(file!=null&&File.Exists(file))File.Delete(file);}catch(Exception){}}
+    static string InfoCachePath(string url){
+        using(var sha=System.Security.Cryptography.SHA256.Create()){
+            var hash=BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(url??""))).Replace("-","").ToLowerInvariant();
+            return Path.Combine(Data,"info",hash.Substring(0,32)+".bin");
+        }
+    }
+    static void SaveVideoInfo(string url,string rawJson){
+        if(String.IsNullOrEmpty(url)||String.IsNullOrEmpty(rawJson))return;
+        try {
+            string folder=Path.Combine(Data,"info");
+            Directory.CreateDirectory(folder);
+            foreach(var old in Directory.GetFiles(folder)){
+                try {if((DateTime.UtcNow-File.GetLastWriteTimeUtc(old)).TotalMinutes>10)File.Delete(old);} catch(Exception){}
+            }
+            var enc=System.Security.Cryptography.ProtectedData.Protect(Encoding.UTF8.GetBytes(rawJson),null,System.Security.Cryptography.DataProtectionScope.CurrentUser);
+            string target=InfoCachePath(url),temp=target+".tmp";
+            File.WriteAllBytes(temp,enc);
+            Replace(temp,target);
+        } catch(Exception){}
+    }
+    static string UnpackVideoInfo(string url){
+        try {
+            string bin=InfoCachePath(url);
+            if(!File.Exists(bin)||(DateTime.UtcNow-File.GetLastWriteTimeUtc(bin)).TotalMinutes>5)return null;
+            var raw=System.Security.Cryptography.ProtectedData.Unprotect(File.ReadAllBytes(bin),null,System.Security.Cryptography.DataProtectionScope.CurrentUser);
+            string temp=Path.Combine(Data,"info",Guid.NewGuid().ToString("N")+".json");
+            File.WriteAllBytes(temp,raw);
+            return temp;
+        } catch(Exception){return null;}
+    }
     static int[] VideoHeights(string url,string page,string cookies,string agent,string referer=null,string origin=null){
         var tool=VideoTool("yt-dlp.exe");
         if(!File.Exists(tool))throw new IOException("Parcel is still downloading its video helpers. Try again in a minute.");
-        var args=new List<string>{"--ignore-config","--no-playlist","--socket-timeout","12","--retries","1","--skip-download","--dump-single-json","--no-warnings"};
+        var args=new List<string>{"--ignore-config","--no-playlist","--force-ipv4","--no-check-formats","--socket-timeout","10","--retries","1","--skip-download","--dump-single-json","--no-warnings"};
         AddVideoRuntime(args);
         string cookieFile=AddBrowserContext(args,url,page,cookies,agent,referer,origin);
         args.Add("--");args.Add(url);
-        var start=new ProcessStartInfo(tool,String.Join(" ",args.Select(Arg))){UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true,RedirectStandardOutput=true};
+        var start=new ProcessStartInfo(tool,String.Join(" ",args.Select(Arg))){UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true,RedirectStandardOutput=true,
+            StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
+        start.EnvironmentVariables["PYTHONIOENCODING"]="utf-8";
         try {
         using(var process=Process.Start(start)){
             var output=process.StandardOutput.ReadToEndAsync();
             var error=process.StandardError.ReadToEndAsync();
-            if(!process.WaitForExit(40000)){
+            if(!process.WaitForExit(35000)){
                 process.Kill();
                 Log("VIDEO FORMATS","Timed out");
                 throw new IOException("Could not load resolutions in time.");
@@ -779,8 +816,10 @@ sealed partial class Parcel : Form {
                     ??details.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
                 throw new IOException(Friendly(Redact(last??"Could not read video resolutions.")));
             }
+            string rawJson=output.Result;
+            SaveVideoInfo(url,rawJson);
             var parser=new JavaScriptSerializer{MaxJsonLength=64*1024*1024};
-            var result=parser.Deserialize<Dictionary<string,object>>(output.Result);
+            var result=parser.Deserialize<Dictionary<string,object>>(rawJson);
             object formats;
             if(!result.TryGetValue("formats",out formats)||formats==null){
                 int single=ReadHeight(Value(result,"height"));
@@ -822,7 +861,30 @@ sealed partial class Parcel : Form {
         string h="[height="+height+"]";
         return (merge?"bv*"+h+"+ba/b"+h:"b"+h+"/bv*"+h)+"/"+any;
     }
+    static readonly Regex AriaProgress=new Regex(@"\[#[0-9a-f]+\s+([\d.]+)(KiB|MiB|GiB|B)/([\d.]+)(KiB|MiB|GiB|B)\(\d+%\)[^\]]*DL:([\d.]+)(KiB|MiB|GiB|B)(?:\s+ETA:(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?)?\]",RegexOptions.IgnoreCase);
+    static long UnitBytes(string num,string unit){
+        double v;
+        if(!Double.TryParse(num,System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out v))return 0;
+        switch(unit.ToUpperInvariant()){
+            case "KIB":return (long)(v*1024);
+            case "MIB":return (long)(v*1048576);
+            case "GIB":return (long)(v*1073741824);
+            default:return (long)v;
+        }
+    }
     void Video(Run r,string source=null) {
+        string target=source??r.Job.Url;
+        bool hasCache=source==null&&File.Exists(InfoCachePath(target));
+        try {VideoRun(r,source,hasCache);}
+        catch(IOException){
+            if(!hasCache||r.Pause)throw;
+            DeleteQuietly(InfoCachePath(target));
+            Log(r.Job.Id,"Cached video info expired or failed; retrying live extraction");
+            DeletePartials(r.Job);
+            VideoRun(r,source,false);
+        }
+    }
+    void VideoRun(Run r,string source,bool useCachedInfo) {
         var j=r.Job;
         source=source??j.Url;
         string tool=Path.Combine(Root,"tools","yt-dlp.exe");
@@ -832,14 +894,20 @@ sealed partial class Parcel : Form {
         Log(j.Id,j.Height>0?"Requested resolution "+j.Height+"p":"Requested best available");
         string stem=j.Path.Substring(0,j.Path.Length-Path.GetExtension(j.Path).Length);
         string output=stem.Replace("%","%%")+".%(ext)s";
-        var args=new List<string>{"--ignore-config","--newline","--no-playlist","--no-overwrites","--socket-timeout","20","--retries","5","--fragment-retries","10",
-            "--concurrent-fragments","4","--progress","--progress-template",
+        var args=new List<string>{"--ignore-config","--newline","--no-playlist","--no-overwrites","--force-ipv4","--socket-timeout","20","--retries","5","--fragment-retries","10",
+            "--concurrent-fragments","12","--progress","--progress-template",
             "download:PARCEL|%(progress.downloaded_bytes)s|%(progress.total_bytes,progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s",
             "--print","after_move:PARCELDONE|%(filepath)s|%(title)s",
             "-f",FormatChoice(j.Height,merge),
             "-S",FormatSort(j.Height),"-o",output};
         if(merge){args.Add("--merge-output-format");args.Add("mp4");args.Add("--remux-video");args.Add("mp4");args.Add("--ffmpeg-location");args.Add(ff);}
         string deno=Path.Combine(Root,"tools","deno.exe");
+        string aria=Path.Combine(Root,"tools","aria2c.exe");
+        bool useAria=File.Exists(aria)&&!IsYouTubeUrl(source)&&!IsYouTubeUrl(j.Page);
+        if(useAria){
+            args.Add("--downloader");args.Add("http,https:aria2c");
+            args.Add("--downloader-args");args.Add("aria2c:-x 16 -s 16 -k 1M --min-split-size=1M --file-allocation=none --summary-interval=1 --console-log-level=warn");
+        }
         AddVideoRuntime(args);
         bool stream=source==j.Url;
         if(!stream){
@@ -847,11 +915,14 @@ sealed partial class Parcel : Form {
             args.Add("--max-downloads");args.Add("1");
         }
         string cookieFile=AddBrowserContext(args,source,j.Page,Unprotect(j.Cookies),j.Agent,stream?j.Referer:null,stream?j.Origin:null);
-        args.Add("--");args.Add(source);
-        Log(j.Id,"Helpers: yt-dlp present; FFmpeg="+merge+"; Deno="+File.Exists(deno)+"; Cookies="+(cookieFile!=null));
+        string infoFile=useCachedInfo&&stream?UnpackVideoInfo(source):null;
+        if(infoFile!=null){args.Add("--load-info-json");args.Add(infoFile);}
+        else {args.Add("--");args.Add(source);}
+        Log(j.Id,"Helpers: yt-dlp present; FFmpeg="+merge+"; Deno="+File.Exists(deno)+"; Aria2="+useAria+"; CachedInfo="+(infoFile!=null)+"; Cookies="+(cookieFile!=null));
         var info=new ProcessStartInfo(tool,String.Join(" ",args.Select(Arg))){UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true,RedirectStandardOutput=true,
             StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
         info.EnvironmentVariables["PYTHONIOENCODING"]="utf-8";
+        info.EnvironmentVariables["PATH"]=Path.Combine(Root,"tools")+";"+Environment.GetEnvironmentVariable("PATH");
         string finalPath=null,title=null,lastError=null,last=null;
         DataReceivedEventHandler read=(sender,e)=>{
             var line=e.Data;
@@ -863,6 +934,19 @@ sealed partial class Parcel : Form {
                 Interlocked.Exchange(ref r.Total,ProgressNumber(fields[2],0));
                 Interlocked.Exchange(ref r.Speed,ProgressNumber(fields[3],0));
                 Interlocked.Exchange(ref r.Eta,ProgressNumber(fields[4],-1));
+                return;
+            }
+            var ap=AriaProgress.Match(line);
+            if(ap.Success){
+                Interlocked.Exchange(ref r.Bytes,UnitBytes(ap.Groups[1].Value,ap.Groups[2].Value));
+                Interlocked.Exchange(ref r.Total,UnitBytes(ap.Groups[3].Value,ap.Groups[4].Value));
+                Interlocked.Exchange(ref r.Speed,UnitBytes(ap.Groups[5].Value,ap.Groups[6].Value));
+                int eh=0,em=0,es=0;
+                bool hasEta=ap.Groups[7].Success||ap.Groups[8].Success||ap.Groups[9].Success;
+                if(ap.Groups[7].Success)Int32.TryParse(ap.Groups[7].Value,out eh);
+                if(ap.Groups[8].Success)Int32.TryParse(ap.Groups[8].Value,out em);
+                if(ap.Groups[9].Success)Int32.TryParse(ap.Groups[9].Value,out es);
+                Interlocked.Exchange(ref r.Eta,hasEta?eh*3600L+em*60L+es:-1);
                 return;
             }
             if(line.StartsWith("PARCELDONE|",StringComparison.Ordinal)){
@@ -893,7 +977,7 @@ sealed partial class Parcel : Form {
                 // yt-dlp exits with 101 once --max-downloads (refreshed link) is reached; the file is complete.
                 if((process.ExitCode!=0&&!(process.ExitCode==101&&!stream))||finalPath==null)throw new IOException(lastError??last??"Video download failed.");
             }
-        } finally {r.Proc=null;DeleteQuietly(cookieFile);}
+        } finally {r.Proc=null;DeleteQuietly(cookieFile);DeleteQuietly(infoFile);}
         Invoke(new Action(()=>{
             string target=finalPath;
             if(j.AutoName&&!String.IsNullOrWhiteSpace(title)&&title!="NA"){
@@ -1162,8 +1246,8 @@ sealed partial class Parcel : Form {
         int limit,best;
         bool auto=AutoConnections();
         int cap=prefs.HostConnections!=null&&prefs.HostConnections.TryGetValue(host,out limit)?Math.Max(1,Math.Min(Connections(),limit)):Connections();
-        // Auto starts from the number that gave the best speed on this server last time, otherwise from 4.
-        int want=auto?Math.Min(cap,prefs.HostBest!=null&&prefs.HostBest.TryGetValue(host,out best)?Math.Max(1,best):AutoStart):cap;
+        // Auto starts from the number that gave the best speed on this server last time, otherwise from 8.
+        int want=auto?Math.Min(cap,prefs.HostBest!=null&&prefs.HostBest.TryGetValue(host,out best)?Math.Max(AutoStart,best):AutoStart):cap;
         s.MaxFailures=Math.Max(8,want*2);
         s.Target=want;
         if(cap<Connections())Log(j.Id,host+" accepted only "+cap+" connections last time");
@@ -1183,7 +1267,7 @@ sealed partial class Parcel : Form {
         for(int i=1;i<want;i++){
             while(!firstBytes.WaitOne(200)){if(r.Pause||!threads[0].IsAlive)break;}
             if(r.Pause||s.Stop)break;
-            if(i>1)Thread.Sleep(want>8?100:250);
+            if(i>1)Thread.Sleep(25);
             launch(new Thread(()=>work(null,null,null)){IsBackground=true});
         }
         var tune=new AutoTune{Grow=auto,LastBytes=Interlocked.Read(ref r.Bytes)};
@@ -1226,10 +1310,9 @@ sealed partial class Parcel : Form {
     // A server that refused extra connections gets that many next time. After a download without refusals the
     // number doubles again, so a busy moment does not lower it for good.
     // ---- Auto connections ----
-    // Every second the total speed is sampled. Once it is steady for 5 seconds, 4 more connections join (8 above 16).
-    // Five seconds later: at least 10% faster -> keep them and try again; under 3% faster -> close them again and stop;
-    // in between -> keep them and stop. A server that refuses a connection also stops the growth.
-    const int AutoStart=4;
+    // Starts at 8 connections and checks every ~2.5s. When adding connections gives a big jump (>=35%, typical of
+    // per-connection throttled servers like Google Takeout), it doubles (8 -> 16 -> 32 -> 64) to reach full speed fast.
+    const int AutoStart=8;
     sealed class AutoTune {
         public bool Grow,Checking;
         public readonly Stopwatch Clock=new Stopwatch();
@@ -1237,19 +1320,21 @@ sealed partial class Parcel : Form {
         public double LastSample;
         public readonly List<double> Speeds=new List<double>();
         public int BaseCount,Best,Pending;
-        public double BaseSpeed;
+        public double BaseSpeed,LastGain=1.0;
         public double CheckAfter;
     }
     void Tune(Run r,Split s,AutoTune t,int cap,Action launch){
-        // New connections join one at a time, 100 ms apart, like the first ones.
         if(t.Pending>0){
             bool stop;lock(s.Sync)stop=s.Stop||s.NoMoreSplits;
-            if(stop)t.Pending=0;else{t.Pending--;launch();}
-            // The 5-second check measures only the time when all new connections are open.
-            if(t.Pending==0){t.Speeds.Clear();t.CheckAfter=t.Clock.Elapsed.TotalSeconds+5;}
+            if(stop)t.Pending=0;
+            else {
+                int burst=Math.Min(4,t.Pending);
+                for(int k=0;k<burst;k++){t.Pending--;launch();}
+            }
+            if(t.Pending==0){t.Speeds.Clear();t.CheckAfter=t.Clock.Elapsed.TotalSeconds+2.5;}
         }
         double now=t.Clock.Elapsed.TotalSeconds;
-        if(now-t.LastSample<1)return;
+        if(now-t.LastSample<0.8)return;
         long bytes=Interlocked.Read(ref r.Bytes);
         double speed=(bytes-t.LastBytes)/(now-t.LastSample);
         t.LastBytes=bytes;t.LastSample=now;
@@ -1259,14 +1344,16 @@ sealed partial class Parcel : Form {
         if(closed){t.Grow=false;if(t.Best==0)t.Best=live;Log(r.Job.Id,"Auto connections: server takes no more, staying at "+live);return;}
         t.Speeds.Add(speed);
         if(t.Speeds.Count>5)t.Speeds.RemoveAt(0);
-        if(t.Speeds.Count<5)return;
-        double avg=t.Speeds.Average();
+        if(t.Speeds.Count<3)return;
+        double avg=t.Speeds.Skip(t.Speeds.Count-3).Average();
         if(avg<=0)return;
         if(!t.Checking){
-            if(t.Speeds.Max(x=>Math.Abs(x-avg)/avg)>0.15)return;
-            int step=Math.Min(live>=16?8:4,cap-live);
+            // Wait up to 2 extra samples if speed is still swinging wildly (>45%), then proceed anyway so TCP jitter never stalls growth.
+            if(t.Speeds.Count<5&&t.Speeds.Skip(t.Speeds.Count-3).Max(x=>Math.Abs(x-avg)/avg)>0.45)return;
+            int wantAdd=t.LastGain>=0.35?live:8;
+            int step=Math.Min(Math.Max(4,wantAdd),cap-live);
             if(step<=0){t.Grow=false;t.Best=live;Log(r.Job.Id,"Auto connections: reached the limit of "+live);return;}
-            t.BaseCount=live;t.BaseSpeed=avg;t.Checking=true;t.CheckAfter=now+5;t.Speeds.Clear();
+            t.BaseCount=live;t.BaseSpeed=avg;t.Checking=true;t.CheckAfter=now+2.5;t.Speeds.Clear();
             lock(s.Sync)s.Target=live+step;
             t.Pending=step;
             Log(r.Job.Id,"Auto connections: "+live+" at "+SizeOf((long)avg)+"/s, trying "+(live+step));
@@ -1274,7 +1361,7 @@ sealed partial class Parcel : Form {
         }
         if(now<t.CheckAfter||t.Pending>0)return;
         double gain=(avg-t.BaseSpeed)/t.BaseSpeed;
-        t.Checking=false;t.Speeds.Clear();
+        t.LastGain=gain;t.Checking=false;t.Speeds.Clear();
         string result=SizeOf((long)avg)+"/s with "+live+" ("+(gain>=0?"+":"")+(gain*100).ToString("0")+"%)";
         if(gain>=0.10){t.Best=live;Log(r.Job.Id,"Auto connections: "+result+", keeping them");return;}
         t.Grow=false;
@@ -1325,7 +1412,7 @@ sealed partial class Parcel : Form {
             lock(s.Sync)before=piece.Pos;
             try {
                 if(response==null){
-                    request=NewRequest(j);
+                    request=NewRequest(j,r.Cookies);
                     request.AddRange(before);
                     if(!j.Relinked)request.Headers["If-Range"]=j.Validator;
                     lock(s.Sync){if(s.Stop)return;s.Open.Add(request);s.Seen[request]=DateTime.UtcNow;}

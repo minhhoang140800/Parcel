@@ -20,18 +20,23 @@ sealed partial class Parcel {
         public string Name, Url, Sha256;
         public string Exe; // file name for a direct download (not a ZIP); yt-dlp.exe when empty
         public string[] Files; // entries to take from a ZIP, or null for a direct EXE
+        public bool ExtractTree; // unpack full yt-dlp_win.zip (yt-dlp.exe + _internal) to skip PyInstaller unpack delay
     }
     // Same pinned versions and checksums as the release workflow.
     static readonly Helper[] Helpers = {
-        new Helper{Name="yt-dlp",Url="https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp.exe",
-            Sha256="622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c"},
+        new Helper{Name="yt-dlp",Url="https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp_win.zip",
+            Sha256="824860984b96ca01de09f98f7bfd74ed7bbdce72a3340b51af8b9dc5ee037a5f",ExtractTree=true},
         new Helper{Name="Deno",Url="https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-pc-windows-msvc.zip",
             Sha256="cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf",Files=new[]{"deno.exe"}},
         new Helper{Name="FFmpeg",Url="https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip",
             Sha256="b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",Files=new[]{"ffmpeg.exe","LICENSE"}},
+        Aria2,
     };
-    static string HelperFile(Helper h){return h.Files==null?h.Exe??"yt-dlp.exe":h.Files[0];}
-    static bool HelpersReady(){return Helpers.All(h=>File.Exists(VideoTool(HelperFile(h))));}
+    static string HelperFile(Helper h){return h.ExtractTree?"yt-dlp.exe":h.Files==null?h.Exe??"yt-dlp.exe":h.Files[0];}
+    static bool HelperReady(Helper h){
+        return h.ExtractTree?(File.Exists(VideoTool("yt-dlp.exe"))&&Directory.Exists(VideoTool("_internal"))):File.Exists(VideoTool(HelperFile(h)));
+    }
+    static bool HelpersReady(){return Helpers.All(HelperReady);}
 
     volatile bool helperBusy;
     volatile string helperStatus;
@@ -43,12 +48,13 @@ sealed partial class Parcel {
         new Thread(()=>{
             try {
                 Directory.CreateDirectory(Path.Combine(Root,"tools"));
-                foreach(var h in Helpers.Where(x=>!File.Exists(VideoTool(HelperFile(x)))))FetchHelper(h);
+                foreach(var h in Helpers.Where(x=>!HelperReady(x)))FetchHelper(h);
                 Log("HELPERS","Video helpers ready");
             } catch(Exception e){helperError=e.Message;Log("HELPERS",e.ToString());}
             helperBusy=false;helperStatus=null;
             try{BeginInvoke(new Action(()=>{
-                if(helperError!=null)ShowToast("Could not download the video helpers. Check the internet connection, then restart Parcel.");
+                if(helperError!=null&&!File.Exists(VideoTool("yt-dlp.exe")))
+                    ShowToast("Could not download the video helpers. Check the internet connection, then restart Parcel.");
                 Draw();
             }));}catch(InvalidOperationException){}
         }){IsBackground=true}.Start();
@@ -72,6 +78,23 @@ sealed partial class Parcel {
             if(hash!=h.Sha256)throw new IOException(h.Name+" checksum did not match. The download was discarded.");
         }
         try {
+            if(h.ExtractTree){
+                helperStatus="Unpacking "+h.Name;
+                string stage=Path.Combine(Root,"tools",h.Name+".stage");
+                if(Directory.Exists(stage))Directory.Delete(stage,true);
+                ZipFile.ExtractToDirectory(temp,stage);
+                if(!File.Exists(Path.Combine(stage,"yt-dlp.exe"))||!Directory.Exists(Path.Combine(stage,"_internal")))
+                    throw new IOException(h.Name+" package was incomplete.");
+                for(int w=0;w<60&&active.Values.Any(r=>r.Job.Video);w++)Thread.Sleep(500);
+                string internalDest=VideoTool("_internal"),internalOld=VideoTool("_internal.old");
+                if(Directory.Exists(internalOld))try{Directory.Delete(internalOld,true);}catch(Exception){}
+                if(Directory.Exists(internalDest))Directory.Move(internalDest,internalOld);
+                Directory.Move(Path.Combine(stage,"_internal"),internalDest);
+                Replace(Path.Combine(stage,"yt-dlp.exe"),VideoTool("yt-dlp.exe"));
+                if(Directory.Exists(internalOld))try{Directory.Delete(internalOld,true);}catch(Exception){}
+                if(Directory.Exists(stage))try{Directory.Delete(stage,true);}catch(Exception){}
+                return;
+            }
             if(h.Files==null){Replace(temp,VideoTool(HelperFile(h)));return;}
             helperStatus="Unpacking "+h.Name;
             using(var zip=ZipFile.OpenRead(temp)){
@@ -88,10 +111,10 @@ sealed partial class Parcel {
         } finally {DeleteQuietly(temp);}
     }
     static void Replace(string source,string target){if(File.Exists(target))File.Delete(target);File.Move(source,target);}
-    // Video jobs that start while the helpers are still downloading wait here instead of failing.
+    // Video jobs that start while the helpers are still downloading wait here only when yt-dlp.exe is not present yet.
     void WaitForHelpers(Run r){
-        if(!HelpersReady()&&!helperBusy)try{Invoke(new Action(EnsureHelpers));}catch(InvalidOperationException){}
-        while(helperBusy&&!r.Pause)Thread.Sleep(500);
+        if(!HelpersReady()&&!helperBusy)try{BeginInvoke(new Action(EnsureHelpers));}catch(InvalidOperationException){}
+        while(helperBusy&&!File.Exists(VideoTool("yt-dlp.exe"))&&!r.Pause)Thread.Sleep(500);
         if(r.Pause)throw new OperationCanceledException();
         if(!File.Exists(VideoTool("yt-dlp.exe")))throw new IOException("The video helpers are not installed yet. Check the internet connection, then restart Parcel.");
     }

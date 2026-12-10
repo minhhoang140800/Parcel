@@ -117,6 +117,33 @@
   shadow.append(button, panel);
   let generation = 0;
   const cache = new Map();
+  const inFlight = new Map();
+  let lastPrefetch = '', prefetchAt = 0;
+
+  function resolutions(url, kind) {
+    const key = kind + url;
+    const hit = cache.get(key);
+    if (hit && Date.now() - hit.at < 300000) return Promise.resolve(hit.heights);
+    if (inFlight.has(key)) return inFlight.get(key);
+    const work = ask({op:'formats', url, kind}).then(r => {
+      const heights = r.heights || [];
+      if (heights.length) cache.set(key, {heights, at: Date.now()});
+      return heights;
+    }).finally(() => inFlight.delete(key));
+    inFlight.set(key, work);
+    return work;
+  }
+  function prefetchVideo(el) {
+    if (!el) return;
+    const key = (el.currentSrc || el.src || '') + '|' + location.href;
+    if (key === lastPrefetch && Date.now() - prefetchAt < 15000) return;
+    lastPrefetch = key; prefetchAt = Date.now();
+    sources(el).then(found => {
+      if (!found.missing && !found.file && !(found.streams || []).length && found.page?.url) {
+        resolutions(found.page.url, 'page').catch(() => {});
+      }
+    }).catch(() => {});
+  }
 
   function stopWatch() { if (watchTimer) { clearInterval(watchTimer); watchTimer = 0; } }
   function hideOverlay() { overlay.style.display = 'none'; if (panel.hidden) stopWatch(); }
@@ -391,9 +418,11 @@
       if (found) {
         video = found;
         clearTimeout(hideTimer);
+        const wasHidden = overlay.style.display === 'none';
         overlay.style.display = 'block';
         startWatch();
         position();
+        if (wasHidden && overlay.style.display !== 'none') prefetchVideo(found);
       } else hide();
     });
   }
@@ -423,14 +452,6 @@
         parcelFly({left: r.left, top: r.top, width: r.width, height: r.height}, document.title, target);
         setTimeout(() => { if (ticket === generation) { closePanel(); hide(); } }, 1400);
       } catch (error) { if (ticket === generation) note(message(error)); }
-    }
-    async function resolutions(url, kind) {
-      const key = kind + url;
-      const hit = cache.get(key);
-      if (hit && Date.now() - hit.at < 120000) return hit.heights;
-      const heights = (await ask({op:'formats', url, kind})).heights || [];
-      if (heights.length) cache.set(key, {heights, at: Date.now()});
-      return heights;
     }
     note('Looking for the video…');
     try {
@@ -463,7 +484,16 @@
     } catch (error) { if (ticket === generation) note(message(error)); }
 
     async function showPage(url) {
-      note('Loading resolutions…');
+      const hit = cache.get('page' + url);
+      if (!hit || Date.now() - hit.at >= 300000) {
+        panel.replaceChildren();
+        choice('Best quality', () => download({url, height: 0, kind: 'page'}), 'Auto');
+        for (const q of [1080, 720, 480]) choice('Up to ' + q + 'p', () => download({url, height: q, kind: 'page'}));
+        const status = document.createElement('div');
+        status.style.cssText = 'padding:6px 9px 4px;color:#535e59;font-size:11px;border-top:1px solid #ece6df;margin-top:3px';
+        status.textContent = 'Checking exact resolutions…';
+        panel.append(status);
+      }
       try {
         const heights = await resolutions(url, 'page');
         if (ticket !== generation) return;
@@ -472,6 +502,7 @@
         for (const h of heights) choice(h + 'p', () => download({url, height: h, kind: 'page'}));
       } catch (error) {
         if (ticket !== generation) return;
+        panel.replaceChildren();
         note(/Play the video|No downloadable/i.test(error.message) ? 'No downloadable video found yet. Play the video for a few seconds, then try again.' : message(error));
       }
     }
