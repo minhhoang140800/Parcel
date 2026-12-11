@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.7.14.0")]
+[assembly: System.Reflection.AssemblyVersion("1.7.15.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.7.14.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.7.15.0")]
 
 sealed class Job {
     public string Id {get;set;}
@@ -26,6 +26,7 @@ sealed class Job {
     public string Validator {get;set;}
     public bool Video {get;set;}
     public bool Audio {get;set;}
+    public int Bitrate {get;set;}
     public int Height {get;set;}
     public double ElapsedSeconds {get;set;}
     public long Bytes {get;set;}
@@ -224,7 +225,7 @@ sealed partial class Parcel : Form {
             } else if(op=="formats") {
                 string url=Value(d,"url");
                 if(!HttpUrl(url))throw new InvalidDataException("Invalid video URL.");
-                Reply(output,new {ok=true,heights=VideoHeights(url,Value(d,"page"),Value(d,"cookies"),Value(d,"agent"),Value(d,"referer"),Value(d,"origin"))});
+                Reply(output,VideoFormats(url,Value(d,"page"),Value(d,"cookies"),Value(d,"agent"),Value(d,"referer"),Value(d,"origin")));
                 return;
             } else if(op=="drop") {
                 // Chrome keeps the download after all: withdraw Parcel's copy so there are not two.
@@ -454,7 +455,7 @@ sealed partial class Parcel : Form {
                         string profile=ResolveProfile(Value(msg,"instance"),prefs);
                         ProfilePref pp;
                         string folder=prefs.Profiles!=null&&prefs.Profiles.TryGetValue(profile,out pp)&&!String.IsNullOrWhiteSpace(pp.Folder)?pp.Folder:Value(msg,"folder");
-                        var job=Enqueue(Value(msg,"url"),Value(msg,"page"),Value(msg,"name"),folder,Value(msg,"video")=="True",id,ReadHeight(Value(msg,"height")),false,Value(msg,"audio")=="True");
+                        var job=Enqueue(Value(msg,"url"),Value(msg,"page"),Value(msg,"name"),folder,Value(msg,"video")=="True",id,ReadHeight(Value(msg,"height")),false,Value(msg,"audio")=="True",ReadBitrate(Value(msg,"bitrate")));
                         job.Profile=profile;
                         if(profile.Length>0)SavePrefs();
                         job.Cookies=Value(msg,"cookies");
@@ -534,6 +535,10 @@ sealed partial class Parcel : Form {
         int height;
         return Int32.TryParse(value,out height)&&height>0&&height<=8640?height:0;
     }
+    static int ReadBitrate(string value){
+        int kbps;
+        return Int32.TryParse(value,out kbps)&&kbps>=32&&kbps<=320?kbps:0;
+    }
     static readonly Regex MediaFile=new Regex(@"\.(m3u8|mpd|mp4|m4v|webm|mov|mkv|flv|mp3|wav|flac|ogg|opus|m4a|aac)$",RegexOptions.IgnoreCase);
     static readonly Regex KnownFileExt=new Regex(@"\.(zip|rar|7z|exe|msi|iso|dmg|tar|gz|bz2|apk|pdf|mp4|m4v|webm|mov|mkv|flv|mp3|wav|flac|ogg|opus|m4a|aac|csv|xlsx|xls|docx|doc|pptx|ppt|txt|json|png|jpg|jpeg|webp|gif)$",RegexOptions.IgnoreCase);
     static readonly Regex ScriptExt=new Regex(@"^\.(php|asp|aspx|jsp|cgi|html|htm)$",RegexOptions.IgnoreCase);
@@ -544,7 +549,7 @@ sealed partial class Parcel : Form {
             path=Path.Combine(folder,Path.GetFileNameWithoutExtension(name)+" ("+(n++)+")"+Path.GetExtension(name));
         return path;
     }
-    Job Enqueue(string url,string page,string name,string folder,bool video,string id,int height,bool named,bool audio=false){
+    Job Enqueue(string url,string page,string name,string folder,bool video,string id,int height,bool named,bool audio=false,int bitrate=0){
         url=Unwrap(url);
         string kind=PeerKind(url);
         if(kind==null&&!HttpUrl(url))throw new ArgumentException("Enter an HTTP, HTTPS, FTP, magnet, eD2k or Thunder link.");
@@ -560,7 +565,7 @@ sealed partial class Parcel : Form {
         var linkExt=Path.GetExtension(uri.AbsolutePath);
         if(!video&&!KnownFileExt.IsMatch(name)&&Regex.IsMatch(linkExt,@"^\.[A-Za-z0-9]{1,5}$")&&!ScriptExt.IsMatch(linkExt))name+=linkExt.ToLowerInvariant();
         var path=UniquePath(folder,name);
-        var job=new Job{Id=id??Guid.NewGuid().ToString("N"),Url=url,Page=page,Name=Path.GetFileName(path),Path=path,Video=video,Audio=audio,Height=height,Status="Queued",
+        var job=new Job{Id=id??Guid.NewGuid().ToString("N"),Url=url,Page=page,Name=Path.GetFileName(path),Path=path,Video=video,Audio=audio,Bitrate=bitrate,Height=height,Status="Queued",
             AutoName=video&&!named&&!MediaFile.IsMatch(uri.AbsolutePath)};
         jobs.Add(job);
         return job;
@@ -794,7 +799,11 @@ sealed partial class Parcel : Form {
             return temp;
         } catch(Exception){return null;}
     }
-    static int[] VideoHeights(string url,string page,string cookies,string agent,string referer=null,string origin=null){
+    static long FormatBytes(Dictionary<string,object> f){
+        long n=ProgressNumber(Value(f,"filesize"),0);
+        return n>0?n:ProgressNumber(Value(f,"filesize_approx"),0);
+    }
+    static object VideoFormats(string url,string page,string cookies,string agent,string referer=null,string origin=null){
         var tool=VideoTool("yt-dlp.exe");
         if(!File.Exists(tool))throw new IOException("Parcel is still downloading its video helpers. Try again in a minute.");
         var args=new List<string>{"--ignore-config","--no-playlist","--force-ipv4","--no-check-formats","--socket-timeout","10","--retries","1","--skip-download","--dump-single-json","--no-warnings"};
@@ -824,18 +833,38 @@ sealed partial class Parcel : Form {
             SaveVideoInfo(url,rawJson);
             var parser=new JavaScriptSerializer{MaxJsonLength=64*1024*1024};
             var result=parser.Deserialize<Dictionary<string,object>>(rawJson);
+            int duration=(int)Math.Min(86400,ProgressNumber(Value(result,"duration"),0));
+            var sizes=new Dictionary<string,long>();
             object formats;
             if(!result.TryGetValue("formats",out formats)||formats==null){
                 int single=ReadHeight(Value(result,"height"));
-                return single>0?new[]{single}:new int[0];
+                long sz=FormatBytes(result);
+                if(single>0&&sz>0)sizes[single.ToString()]=sz;
+                return new {ok=true,heights=single>0?new[]{single}:new int[0],sizes,duration};
             }
             var available=((System.Collections.IEnumerable)formats).Cast<object>().OfType<Dictionary<string,object>>().ToArray();
             bool canMerge=File.Exists(VideoTool("ffmpeg.exe"));
+            long bestAudio=0;
+            foreach(var af in available.Where(f=>Value(f,"vcodec")=="none"&&Value(f,"acodec")!="none"&&Value(f,"has_drm")!="True")){
+                long ab=FormatBytes(af);
+                if(ab>bestAudio)bestAudio=ab;
+            }
             // Any non-DRM format with a picture counts. FFmpeg merges separate audio and converts the container to MP4.
-            var heights=available.Where(f=>Value(f,"vcodec")!="none"&&Value(f,"has_drm")!="True"&&(canMerge||Value(f,"acodec")!="none"))
-                .Select(f=>ReadHeight(Value(f,"height"))).Where(h=>h>0).Distinct().OrderByDescending(h=>h).ToArray();
+            var videoFormats=available.Where(f=>Value(f,"vcodec")!="none"&&Value(f,"has_drm")!="True"&&(canMerge||Value(f,"acodec")!="none")).ToArray();
+            var heights=videoFormats.Select(f=>ReadHeight(Value(f,"height"))).Where(h=>h>0).Distinct().OrderByDescending(h=>h).ToArray();
+            foreach(var h in heights){
+                var candidates=videoFormats.Where(f=>ReadHeight(Value(f,"height"))==h).ToArray();
+                var pick=candidates.Where(f=>Regex.IsMatch(Value(f,"vcodec"),@"^(avc1|h264)",RegexOptions.IgnoreCase)&&FormatBytes(f)>0)
+                    .OrderByDescending(FormatBytes).FirstOrDefault()
+                    ??candidates.Where(f=>FormatBytes(f)>0).OrderByDescending(FormatBytes).FirstOrDefault();
+                if(pick!=null){
+                    long vb=FormatBytes(pick);
+                    if(Value(pick,"acodec")=="none"&&bestAudio>0)vb+=bestAudio;
+                    sizes[h.ToString()]=vb;
+                }
+            }
             Log("VIDEO FORMATS","Available: "+String.Join(", ",heights));
-            return heights;
+            return new {ok=true,heights,sizes,duration};
         }
         } finally {DeleteQuietly(cookieFile);}
     }
@@ -896,7 +925,7 @@ sealed partial class Parcel : Form {
         WaitForHelpers(r);
         string ff=Path.Combine(Root,"tools","ffmpeg.exe");
         bool merge=File.Exists(ff);
-        Log(j.Id,j.Audio?"Requested MP3 audio":j.Height>0?"Requested resolution "+j.Height+"p":"Requested best available");
+        Log(j.Id,j.Audio?("Requested MP3 audio"+(j.Bitrate>0?" ("+j.Bitrate+" kbps)":"")):j.Height>0?"Requested resolution "+j.Height+"p":"Requested best available");
         string stem=j.Path.Substring(0,j.Path.Length-Path.GetExtension(j.Path).Length);
         string output=stem.Replace("%","%%")+".%(ext)s";
         var args=new List<string>{"--ignore-config","--newline","--no-playlist","--no-overwrites","--force-ipv4","--socket-timeout","20","--retries","5","--fragment-retries","10",
@@ -905,7 +934,11 @@ sealed partial class Parcel : Form {
             "--print","after_move:PARCELDONE|%(filepath)s|%(title)s",
             "-f",FormatChoice(j.Height,merge,j.Audio),"-o",output};
         if(j.Audio){
-            if(merge){args.Add("-x");args.Add("--audio-format");args.Add("mp3");args.Add("--audio-quality");args.Add("0");args.Add("--ffmpeg-location");args.Add(ff);}
+            if(merge){
+                args.Add("-x");args.Add("--audio-format");args.Add("mp3");
+                args.Add("--audio-quality");args.Add(j.Bitrate>0?j.Bitrate+"K":"0");
+                args.Add("--ffmpeg-location");args.Add(ff);
+            }
         } else {
             args.Add("-S");args.Add(FormatSort(j.Height));
             if(merge){args.Add("--merge-output-format");args.Add("mp4");args.Add("--remux-video");args.Add("mkv>mp4/webm>mp4/flv>mp4/mov>mp4/ts>mp4");args.Add("--ffmpeg-location");args.Add(ff);}

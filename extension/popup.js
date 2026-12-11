@@ -53,10 +53,12 @@ function button(text, action, primary) {
     status($('button').checked ? 'Download button shown on ' + site + '.' : 'Download button hidden on ' + site + '.');
   };
   const httpPage = /^https?:/i.test(page);
+  const allowMp3 = /(^|\.)(youtube(?:-nocookie)?\.com|youtu\.be|tiktok\.com)$/i.test(site);
   $('page').disabled = !httpPage;
+  $('page-audio').hidden = !allowMp3;
   $('page-audio').disabled = !httpPage;
   $('page').onclick = () => send({op:'video', url: page, page, title: media?.title, kind: 'page'}, 'Added to Parcel. yt-dlp will look for the video on this page.');
-  $('page-audio').onclick = () => send({op:'video', url: page, page, title: media?.title, kind: 'page', audio: true}, 'Added MP3 extraction to Parcel.');
+  $('page-audio').onclick = () => send({op:'video', url: page, page, title: media?.title, kind: 'page', audio: true, bitrate: 320}, 'Added MP3 extraction to Parcel.');
   if (!media?.items?.length) {
     const empty = document.createElement('div');
     empty.className = 'empty';
@@ -82,10 +84,10 @@ function button(text, action, primary) {
     if (isAudio) {
       row.append(button('Download ' + fmt, () => send({op:'video', url: item.url, page, title: item.name || media.title, kind: 'stream', resolve: false, ext: item.ext || 'mp3', audio: true, frame: item.frame}, 'Added ' + fmt + ' to Parcel.'), true));
     } else {
-      const add = (height, audio = false) => send({op:'video', url: item.url, page, title: media.title, height, kind: 'stream', resolve: audio || item.kind !== 'file', audio, frame: item.frame}, 'Added to Parcel.');
+      const add = (height, audio = false, bitrate = 0) => send({op:'video', url: item.url, page, title: media.title, height, kind: 'stream', resolve: audio || item.kind !== 'file', audio, bitrate, frame: item.frame}, 'Added to Parcel.');
       if (item.heights?.length) for (const h of item.heights) row.append(button(h + 'p', () => add(h), h === item.heights[0]));
       else row.append(button('Download', () => add(0), true));
-      if (item.kind !== 'file') row.append(button('MP3', () => add(0, true), false));
+      if (allowMp3) row.append(button('MP3', () => add(0, true, 320), false));
     }
     box.append(head, row);
     $('media').append(box);

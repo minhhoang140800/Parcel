@@ -69,8 +69,8 @@
 
   // Sites where yt-dlp reads the page link better than the raw stream.
   const SITES = [
-    {host:/(^|\.)youtube(?:-nocookie)?\.com$|^youtu\.be$/i, page:/^\/(watch|shorts\/|embed\/|live\/)/, link:/\/(watch\?v=|shorts\/)[\w-]+/},
-    {host:/(^|\.)tiktok\.com$/i, page:/^\/@[^/]+\/(video|photo)\/\d+/, link:/\/@[^/]+\/video\/\d+/},
+    {host:/(^|\.)youtube(?:-nocookie)?\.com$|^youtu\.be$/i, page:/^\/(watch|shorts\/|embed\/|live\/)/, link:/\/(watch\?v=|shorts\/)[\w-]+/, mp3:true},
+    {host:/(^|\.)tiktok\.com$/i, page:/^\/@[^/]+\/(video|photo)\/\d+/, link:/\/@[^/]+\/video\/\d+/, mp3:true},
     {host:/(^|\.)facebook\.com$|^fb\.watch$/i, page:/\/(videos|reel|watch|share\/[vr])\/|[?&]v=\d/, link:/\/(videos\/|reel\/|watch\/?\?v=|share\/[vr]\/)/},
     {host:/(^|\.)instagram\.com$/i, page:/^\/(p|reels?|tv)\/[\w-]+/, link:/\/(p|reels?|tv)\/[\w-]+/},
     {host:/(^|\.)(twitter|x)\.com$/i, page:/\/status\/\d+/, link:/\/status\/\d+/},
@@ -79,6 +79,7 @@
     {host:/(^|\.)(vimeo\.com|dailymotion\.com|bilibili\.com|bilibili\.tv|twitch\.tv|streamable\.com|9gag\.com|tumblr\.com|pinterest\.[a-z.]+|linkedin\.com|rumble\.com|bitchute\.com|odysee\.com|kick\.com|ok\.ru|vk\.com|weibo\.com|douyin\.com|zingmp3\.vn|soundcloud\.com)$/i}
   ];
   const site = SITES.find(s => s.host.test(location.hostname));
+  const allowMp3 = !!site?.mp3;
   const majorPlayer = element => {
     if (!element?.isConnected) return false;
     const box = element.getBoundingClientRect();
@@ -113,22 +114,29 @@
   button.onpointerleave = () => button.style.background = '#084859';
   const panel = document.createElement('div');
   panel.hidden = true;
-  panel.style.cssText = 'position:absolute;right:0;top:calc(100% + 5px);min-width:190px;max-width:300px;max-height:300px;overflow:auto;background:#fff;color:#192825;border:1px solid #e0d9d1;border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,.18);padding:5px;font:13px Segoe UI,sans-serif';
+  panel.style.cssText = 'position:absolute;right:0;top:calc(100% + 5px);min-width:210px;max-width:300px;max-height:min(430px,calc(100vh - 80px));overflow:auto;background:#fff;color:#192825;border:1px solid #e0d9d1;border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,.18);padding:5px;font:13px Segoe UI,sans-serif';
   shadow.append(button, panel);
   let generation = 0;
   const cache = new Map();
   const inFlight = new Map();
   let lastPrefetch = '', prefetchAt = 0;
+  const MP3_TIERS = [320, 192, 128, 64];
 
-  function resolutions(url, kind) {
+  function fmtBytes(n) {
+    if (!(n > 0)) return '';
+    if (n < 1048576) return Math.max(1, Math.round(n / 1024)) + ' KB';
+    if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
+    return (n / 1073741824).toFixed(2) + ' GB';
+  }
+  function formatInfo(url, kind) {
     const key = kind + url;
     const hit = cache.get(key);
-    if (hit && Date.now() - hit.at < 300000) return Promise.resolve(hit.heights);
+    if (hit && Date.now() - hit.at < 300000) return Promise.resolve(hit);
     if (inFlight.has(key)) return inFlight.get(key);
     const work = ask({op:'formats', url, kind}).then(r => {
-      const heights = r.heights || [];
-      if (heights.length) cache.set(key, {heights, at: Date.now()});
-      return heights;
+      const info = {heights: r.heights || [], sizes: r.sizes || {}, duration: Number(r.duration) || 0, at: Date.now()};
+      if (info.heights.length) cache.set(key, info);
+      return info;
     }).finally(() => inFlight.delete(key));
     inFlight.set(key, work);
     return work;
@@ -140,7 +148,7 @@
     lastPrefetch = key; prefetchAt = Date.now();
     sources(el).then(found => {
       if (!found.missing && !found.file && !(found.streams || []).length && found.page?.url) {
-        resolutions(found.page.url, 'page').catch(() => {});
+        formatInfo(found.page.url, 'page').catch(() => {});
       }
     }).catch(() => {});
   }
@@ -162,6 +170,11 @@
     item.style.cssText = 'padding:7px 9px;overflow-wrap:anywhere;line-height:1.35';
     item.textContent = text;
     panel.replaceChildren(item);
+  }
+  function divider() {
+    const line = document.createElement('div');
+    line.style.cssText = 'border-top:1px solid #ece6df;margin:4px 4px 2px';
+    panel.append(line);
   }
   function heading(text) {
     const item = document.createElement('div');
@@ -233,7 +246,7 @@
       // No post link in a feed: the player's own address first; otherwise only streams loaded in this same frame
       // whose length matches. Streams from other frames or of another length may belong to an earlier post.
       const {items, self} = await seenStreams(element, direct ? media : '');
-      if (self) return self.kind === 'file' ? {file: {url: self.url}} : {streams: [self], page: {url: location.href}};
+      if (self) return self.kind === 'file' ? {file: {url: self.url, size: self.size || 0}} : {streams: [self], page: {url: location.href}};
       if (direct && !/\.(m3u8|mpd)([?#]|$)/i.test(media)) return {file: {url: media}};
       // The player's own playlist address, even before Parcel saw it load.
       if (direct) return {streams: [{url: media, kind: /\.mpd/i.test(media) ? 'dash' : 'hls'}], page: {url: location.href}};
@@ -463,6 +476,16 @@
         setTimeout(() => { if (ticket === generation) { closePanel(); hide(); } }, 1400);
       } catch (error) { if (ticket === generation) note(message(error)); }
     }
+    function appendMp3Section(url, kind, durSeconds) {
+      if (!allowMp3) return;
+      const d = durSeconds > 0 ? durSeconds : (Number.isFinite(target.duration) && target.duration > 0 ? target.duration : 0);
+      divider();
+      heading('MP3');
+      for (const kbps of MP3_TIERS) {
+        const est = d > 0 ? fmtBytes(Math.round((kbps * 1000 / 8) * d)) : 'MP3';
+        choice(kbps + ' kbps', () => download({url, height: 0, kind, resolve: true, audio: true, bitrate: kbps}), est);
+      }
+    }
     note('Looking for the video…');
     try {
       const found = await sources(target);
@@ -474,20 +497,24 @@
       }
       if (found.file) {
         panel.replaceChildren();
-        choice(target.videoHeight ? target.videoHeight + 'p' : 'Download', () => download({url: found.file.url, resolve: false, kind: 'stream'}), 'MP4');
+        if (allowMp3) heading('MP4');
+        choice(target.videoHeight ? target.videoHeight + 'p' : 'Download', () => download({url: found.file.url, resolve: false, kind: 'stream'}), fmtBytes(found.file.size) || 'MP4');
+        appendMp3Section(found.file.url, 'stream', 0);
         return;
       }
       const streams = found.streams || [];
       if (streams.length) {
         panel.replaceChildren();
+        if (allowMp3 && streams.length === 1) heading('MP4');
         for (const [index, s] of streams.slice(0, 6).entries()) {
           const type = s.kind === 'dash' ? 'DASH' : s.kind === 'file' ? 'File' : 'HLS';
           if (streams.length > 1) heading(type + ' ' + (index + 1) + (s.duration ? ' · ' + Math.floor(s.duration / 60) + ':' + String(s.duration % 60).padStart(2, '0') : ''));
-          if (s.heights?.length) for (const h of s.heights) choice(h + 'p', () => download({url: s.url, height: h, kind: 'stream', resolve: s.kind !== 'file'}), type);
-          else choice('Best quality', () => download({url: s.url, kind: 'stream', resolve: s.kind !== 'file'}), type);
+          if (s.heights?.length) for (const h of s.heights) choice(h + 'p', () => download({url: s.url, height: h, kind: 'stream', resolve: s.kind !== 'file'}), allowMp3 ? '' : type);
+          else choice('Best quality', () => download({url: s.url, kind: 'stream', resolve: s.kind !== 'file'}), allowMp3 ? '' : type);
         }
+        appendMp3Section(streams[0].url, 'stream', streams[0].duration || 0);
+        divider();
         heading('Other');
-        choice('MP3 (Audio)', () => download({url: streams[0].url, kind: 'stream', resolve: true, audio: true}), 'MP3');
         choice('Find with page link', () => showPage(found.page.url));
         return;
       }
@@ -498,25 +525,34 @@
       const hit = cache.get('page' + url);
       if (!hit || Date.now() - hit.at >= 300000) {
         panel.replaceChildren();
+        if (allowMp3) heading('MP4');
         choice('Best quality', () => download({url, height: 0, kind: 'page'}), 'Auto');
         for (const q of [1080, 720, 480]) choice('Up to ' + q + 'p', () => download({url, height: q, kind: 'page'}));
-        choice('MP3 (Audio)', () => download({url, height: 0, kind: 'page', audio: true}), 'MP3');
+        appendMp3Section(url, 'page', 0);
         const status = document.createElement('div');
         status.style.cssText = 'padding:6px 9px 4px;color:#535e59;font-size:11px;border-top:1px solid #ece6df;margin-top:3px';
         status.textContent = 'Checking exact resolutions…';
         panel.append(status);
       }
       try {
-        const heights = await resolutions(url, 'page');
+        const info = await formatInfo(url, 'page');
         if (ticket !== generation) return;
+        const heights = info.heights || [];
         panel.replaceChildren();
         if (!heights.length) {
-          choice('MP3 (Audio)', () => download({url, height: 0, kind: 'page', audio: true}), 'MP3');
+          if (allowMp3) {
+            appendMp3Section(url, 'page', info.duration || 0);
+            return;
+          }
+          note('No downloadable video found yet. Play the video for a few seconds, then try again.');
           return;
         }
-        for (const h of heights) choice(h + 'p', () => download({url, height: h, kind: 'page'}));
-        heading('Audio');
-        choice('MP3 (Audio)', () => download({url, height: 0, kind: 'page', audio: true}), 'MP3');
+        if (allowMp3) heading('MP4');
+        for (const h of heights) {
+          const sz = fmtBytes(info.sizes?.[h]);
+          choice(h + 'p', () => download({url, height: h, kind: 'page'}), sz);
+        }
+        appendMp3Section(url, 'page', info.duration || 0);
       } catch (error) {
         if (ticket !== generation) return;
         panel.replaceChildren();
@@ -576,7 +612,7 @@
 
   function showAudioBar(entry) {
     if (window !== window.top || hiddenHere || profileOff || !entry?.url) return;
-    if (site && /youtube/i.test(location.hostname)) return;
+    if (allowMp3) return;
     if (dismissedAudio.has(entry.url)) return;
     currentAudio = entry;
     if (!audioBar) {

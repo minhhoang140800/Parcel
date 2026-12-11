@@ -52,12 +52,12 @@ function cleanTitle(title) {
 }
 
 // context = the Referer and Origin Chrome itself sent when the player loaded this address (see onSendHeaders).
-async function send(url, name, page, video = false, height = 0, extra = [], context = {}, capture = false, size = 0, audio = false) {
+async function send(url, name, page, video = false, height = 0, extra = [], context = {}, capture = false, size = 0, audio = false, bitrate = 0) {
   if (!http(url) && !peer(url)) throw new Error('This address cannot be downloaded.');
   const {folder = ''} = await chrome.storage.local.get('folder');
   const cookies = youtube(url) ? '' : await cookiesFor([url, page, context.referer, ...extra]);
   const duration = Number.isFinite(context.duration) && context.duration > 0 ? Math.round(context.duration) : 0;
-  return native({op:'download', url, name, page, video, audio, folder, height, cookies, agent:navigator.userAgent, duration, capture, size, ...headersOf(context)});
+  return native({op:'download', url, name, page, video, audio, bitrate, folder, height, cookies, agent:navigator.userAgent, duration, capture, size, ...headersOf(context)});
 }
 function headersOf(context) {
   return {referer: http(context?.referer) ? context.referer : '', origin: /^https?:\/\/[^/]+$/i.test(context?.origin || '') ? context.origin : ''};
@@ -596,37 +596,62 @@ function fetchNativeFormats(key, payload) {
   formatJobs.set(key, work);
   return work;
 }
-// Reads exact YouTube resolutions directly from the live page player in a few milliseconds (no yt-dlp wait).
+// Reads exact YouTube resolutions, estimated MP4 sizes and duration directly from the live page player in a few ms.
 function readYouTubePlayer(targetUrl) {
   try {
     const u = new URL(targetUrl);
     const wantId = u.searchParams.get('v') || (/\/(shorts|embed|live)\/([\w-]+)/.exec(u.pathname) || [])[2] || '';
     const map = {highres: 4320, hd2880: 2880, hd2160: 2160, hd1440: 1440, hd1080: 1080, hd720: 720, large: 480, medium: 360, small: 240, tiny: 144};
+    function parseResponse(resp) {
+      const adaptive = resp?.streamingData?.adaptiveFormats || [];
+      const muxed = resp?.streamingData?.formats || [];
+      const all = [...adaptive, ...muxed];
+      const heights = [...new Set(all.map(f => Number(f.height) || 0).filter(h => h > 0))].sort((a, b) => b - a);
+      if (!heights.length) return null;
+      let audioBytes = 0;
+      for (const f of adaptive) {
+        if (/^audio\//i.test(f.mimeType || '')) {
+          const len = Number(f.contentLength) || 0;
+          if (/mp4a/i.test(f.mimeType || '') && len > 0) audioBytes = Math.max(audioBytes, len);
+          else if (!audioBytes && len > 0) audioBytes = len;
+        }
+      }
+      const sizes = {};
+      for (const h of heights) {
+        const list = all.filter(f => Number(f.height) === h && (Number(f.contentLength) || 0) > 0);
+        const pick = list.find(f => /avc1/i.test(f.mimeType || '')) || list[0];
+        if (pick) {
+          const vLen = Number(pick.contentLength) || 0;
+          const hasAud = /mp4a|opus|vorbis/i.test(pick.mimeType || '');
+          sizes[h] = vLen + (hasAud ? 0 : audioBytes);
+        }
+      }
+      const duration = Number(resp?.videoDetails?.lengthSeconds) || 0;
+      return {heights, sizes, duration};
+    }
     const players = [...new Set([...document.querySelectorAll('#shorts-player, #movie_player, #c4-player, .html5-video-player')])];
     for (const p of players) {
       const vid = p.getVideoData?.()?.video_id;
       if (wantId && vid && vid !== wantId) continue;
       const resp = p.getPlayerResponse?.();
       if (resp && (!wantId || !resp.videoDetails?.videoId || resp.videoDetails.videoId === wantId)) {
-        const fmts = [...(resp.streamingData?.adaptiveFormats || []), ...(resp.streamingData?.formats || [])];
-        const heights = [...new Set(fmts.map(f => Number(f.height) || 0).filter(h => h > 0))].sort((a, b) => b - a);
-        if (heights.length) return heights;
+        const parsed = parseResponse(resp);
+        if (parsed) return parsed;
       }
       const v = p.querySelector?.('video');
       const landscape = !v || !v.videoHeight || v.videoWidth >= v.videoHeight;
       if (landscape && (!wantId || vid === wantId)) {
         const levels = (p.getAvailableQualityLevels?.() || []).map(l => map[l] || 0).filter(h => h > 0);
-        if (levels.length) return [...new Set(levels)].sort((a, b) => b - a);
+        if (levels.length) return {heights: [...new Set(levels)].sort((a, b) => b - a), sizes: {}, duration: Math.round(v?.duration || 0)};
       }
     }
     const init = window.ytInitialPlayerResponse;
     if (init && (!wantId || init.videoDetails?.videoId === wantId)) {
-      const fmts = [...(init.streamingData?.adaptiveFormats || []), ...(init.streamingData?.formats || [])];
-      const heights = [...new Set(fmts.map(f => Number(f.height) || 0).filter(h => h > 0))].sort((a, b) => b - a);
-      if (heights.length) return heights;
+      const parsed = parseResponse(init);
+      if (parsed) return parsed;
     }
   } catch {}
-  return [];
+  return null;
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, respond) => {
@@ -661,10 +686,10 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
       if (isYt && tabId !== undefined) {
         try {
           const [res] = await chrome.scripting.executeScript({target:{tabId}, world:'MAIN', func:readYouTubePlayer, args:[msg.url]});
-          if (res?.result?.length) {
-            // Warm Parcel's info.json cache in the background while returning resolutions at once.
+          if (res?.result?.heights?.length) {
+            // Warm Parcel's info.json cache in the background while returning resolutions & sizes at once.
             fetchNativeFormats(msg.url, payload).catch(() => {});
-            return {ok:true, heights:res.result};
+            return {ok:true, ...res.result};
           }
         } catch {}
       }
@@ -676,7 +701,8 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
       if (msg.ext && /^[a-z0-9]{2,5}$/i.test(msg.ext) && !new RegExp('\\.' + msg.ext + '$', 'i').test(title)) title += '.' + msg.ext.toLowerCase();
       const frame = sender.tab ? sender.frameId : msg.frame;
       const context = msg.kind === 'stream' ? await contextFor(tabId, msg.url, frame) : {};
-      const reply = await send(msg.url, title, page, msg.resolve !== false, Number.isInteger(msg.height) ? msg.height : 0, [topPage], context, false, 0, msg.audio === true);
+      const bitrate = Number.isInteger(msg.bitrate) && msg.bitrate > 0 ? msg.bitrate : 0;
+      const reply = await send(msg.url, title, page, msg.resolve !== false, Number.isInteger(msg.height) ? msg.height : 0, [topPage], context, false, 0, msg.audio === true, bitrate);
       if (!sender.tab) flyIn(undefined, title);
       return reply;
     }
