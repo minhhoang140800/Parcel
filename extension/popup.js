@@ -52,12 +52,15 @@ function button(text, action, primary) {
     await chrome.storage.local.set({hiddenSites: next});
     status($('button').checked ? 'Download button shown on ' + site + '.' : 'Download button hidden on ' + site + '.');
   };
-  $('page').disabled = !/^https?:/i.test(page);
+  const httpPage = /^https?:/i.test(page);
+  $('page').disabled = !httpPage;
+  $('page-audio').disabled = !httpPage;
   $('page').onclick = () => send({op:'video', url: page, page, title: media?.title, kind: 'page'}, 'Added to Parcel. yt-dlp will look for the video on this page.');
+  $('page-audio').onclick = () => send({op:'video', url: page, page, title: media?.title, kind: 'page', audio: true}, 'Added MP3 extraction to Parcel.');
   if (!media?.items?.length) {
     const empty = document.createElement('div');
     empty.className = 'empty';
-    empty.textContent = 'No video stream detected yet. Play the video for a few seconds and reopen this popup, or use the button below.';
+    empty.textContent = 'No video or audio stream detected yet. Press Play on the page for a few seconds and reopen this popup, or use the buttons below.';
     $('media').append(empty);
     return;
   }
@@ -66,7 +69,9 @@ function button(text, action, primary) {
     box.className = 'item';
     const head = document.createElement('div');
     const name = document.createElement('b');
-    name.textContent = (item.kind === 'dash' ? 'DASH stream' : item.kind === 'file' ? 'Video file' : 'HLS stream') + ' ' + (index + 1);
+    const isAudio = item.kind === 'audio';
+    const fmt = (item.ext || 'mp3').toUpperCase();
+    name.textContent = (isAudio ? fmt + ' audio' : item.kind === 'dash' ? 'DASH stream' : item.kind === 'file' ? 'Video file' : 'HLS stream') + ' ' + (index + 1) + (item.name ? ' · ' + item.name : '');
     const info = document.createElement('small');
     let hostname = '';
     try { hostname = new URL(item.url).hostname; } catch {}
@@ -74,9 +79,14 @@ function button(text, action, primary) {
     head.append(name, document.createElement('br'), info);
     const row = document.createElement('div');
     row.className = 'qualities';
-    const add = height => send({op:'video', url: item.url, page, title: media.title, height, kind: 'stream', resolve: item.kind !== 'file', frame: item.frame}, 'Added to Parcel.');
-    if (item.heights?.length) for (const h of item.heights) row.append(button(h + 'p', () => add(h), h === item.heights[0]));
-    else row.append(button('Download', () => add(0), true));
+    if (isAudio) {
+      row.append(button('Download ' + fmt, () => send({op:'video', url: item.url, page, title: item.name || media.title, kind: 'stream', resolve: false, ext: item.ext || 'mp3', audio: true, frame: item.frame}, 'Added ' + fmt + ' to Parcel.'), true));
+    } else {
+      const add = (height, audio = false) => send({op:'video', url: item.url, page, title: media.title, height, kind: 'stream', resolve: audio || item.kind !== 'file', audio, frame: item.frame}, 'Added to Parcel.');
+      if (item.heights?.length) for (const h of item.heights) row.append(button(h + 'p', () => add(h), h === item.heights[0]));
+      else row.append(button('Download', () => add(0), true));
+      if (item.kind !== 'file') row.append(button('MP3', () => add(0, true), false));
+    }
     box.append(head, row);
     $('media').append(box);
   }

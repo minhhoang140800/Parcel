@@ -46,17 +46,18 @@ async function cookiesFor(urls) {
 
 function cleanTitle(title) {
   return String(title || '').replace(/^\(\d+\+?\)\s*/, '')
-    .replace(/\s*[-|·–—]\s*(YouTube|Facebook|Instagram|TikTok|X|Twitter|Vimeo|Dailymotion|Reddit|Twitch)\s*$/i, '')
+    .replace(/\s*[-|·–—]\s*(Royalty[- ]Free Music[^-|·–—]*|Tunetank|YouTube|Facebook|Instagram|TikTok|X|Twitter|Vimeo|Dailymotion|Reddit|Twitch|SoundCloud|Zing\s*MP3|Bandcamp|Pixabay|Uppbeat)\s*$/i, '')
+    .replace(/\s*[-|·–—]\s*(Tunetank|SoundCloud|Pixabay|Uppbeat)\s*$/i, '')
     .trim().slice(0, 140);
 }
 
 // context = the Referer and Origin Chrome itself sent when the player loaded this address (see onSendHeaders).
-async function send(url, name, page, video = false, height = 0, extra = [], context = {}, capture = false, size = 0) {
+async function send(url, name, page, video = false, height = 0, extra = [], context = {}, capture = false, size = 0, audio = false) {
   if (!http(url) && !peer(url)) throw new Error('This address cannot be downloaded.');
   const {folder = ''} = await chrome.storage.local.get('folder');
   const cookies = youtube(url) ? '' : await cookiesFor([url, page, context.referer, ...extra]);
   const duration = Number.isFinite(context.duration) && context.duration > 0 ? Math.round(context.duration) : 0;
-  return native({op:'download', url, name, page, video, folder, height, cookies, agent:navigator.userAgent, duration, capture, size, ...headersOf(context)});
+  return native({op:'download', url, name, page, video, audio, folder, height, cookies, agent:navigator.userAgent, duration, capture, size, ...headersOf(context)});
 }
 function headersOf(context) {
   return {referer: http(context?.referer) ? context.referer : '', origin: /^https?:\/\/[^/]+$/i.test(context?.origin || '') ? context.origin : ''};
@@ -67,9 +68,22 @@ const BINARY = /^(application\/(octet-stream|zip|x-zip|x-zip-compressed|x-rar|x-
 const attachments = new Map();
 
 // ---- Media detection --------------------------------------------------------
-const SEGMENT = /\.(ts|m4s|m4a|aac|vtt|webvtt|key|jpg|png)(?:[?#]|$)|[?&](bytestart|byterange|range)=|\/(seg|segment|frag|fragment|chunk)[-_]?\d/i;
+const SEGMENT = /\.(ts|m4s|vtt|webvtt|key|jpg|png)(?:[?#]|$)|[?&](bytestart|byterange|range)=|\/(seg|segment|frag|fragment|chunk)[-_]?\d/i;
 const FILE_EXT = /\.(mp4|m4v|webm|mov|mkv|flv)(?:[?#]|$)/i;
+const AUDIO_EXT = /\.(mp3|wav|flac|ogg|opus|m4a|aac|weba)(?:[?#]|$)/i;
 const SKIP_HOST = /(^|\.)(googlevideo\.com|doubleclick\.net|googlesyndication\.com|imasdk\.googleapis\.com)$/i;
+
+function audioExt(url, type) {
+  const m = /\.(mp3|wav|flac|ogg|opus|m4a|aac|weba)(?:[?#]|$)/i.exec(url || '');
+  if (m) return m[1].toLowerCase() === 'weba' ? 'webm' : m[1].toLowerCase();
+  if (/mpeg|mp3/i.test(type)) return 'mp3';
+  if (/wav/i.test(type)) return 'wav';
+  if (/flac/i.test(type)) return 'flac';
+  if (/ogg|opus/i.test(type)) return 'ogg';
+  if (/aac/i.test(type)) return 'aac';
+  if (/mp4|m4a/i.test(type)) return 'm4a';
+  return 'mp3';
+}
 
 // File name from Content-Disposition (filename*=UTF-8''... wins over filename=). Links such as Google Drive's
 // ".../download?id=..." carry the real name only here.
@@ -181,13 +195,19 @@ chrome.webRequest.onResponseStarted.addListener(details => {
   if (/mpegurl/.test(type) || (/\.m3u8(?:[?#]|$)/i.test(url) && !/^text\/html/.test(type))) kind = 'hls';
   else if (/dash\+xml/.test(type) || /\.mpd(?:[?#]|$)/i.test(url)) kind = 'dash';
   else if ((/^video\//.test(type) && type !== 'video/mp2t') || (FILE_EXT.test(url) && /^(video\/|application\/octet-stream|binary\/)/.test(type))) kind = 'file';
+  else if (/^audio\//.test(type) || (AUDIO_EXT.test(url) && !/^text\/(html|plain)/.test(type))) kind = 'audio';
   if (!kind) return;
   const size = sizeOf(headers);
   if (kind === 'file') {
     if (SEGMENT.test(url)) return;
     if (size > 0 && size < 300 * 1024) return; // previews, ads and thumbnails
+  } else if (kind === 'audio') {
+    if (SEGMENT.test(url)) return;
+    if (size > 0 && size < 20 * 1024) return; // tiny UI click/notification chimes
   }
-  record(details.tabId, {url, kind, size, type, frame: details.frameId, at: Date.now(),
+  const ext = kind === 'audio' ? audioExt(url, type) : '';
+  const name = dispositionName(headers['content-disposition']);
+  record(details.tabId, {url, kind, ext, name, size, type, frame: details.frameId, at: Date.now(),
     referer: sent?.referer || '', origin: sent?.origin || '', document: details.documentUrl || ''}).catch(() => {});
 }, {urls:['http://*/*','https://*/*']}, ['responseHeaders']);
 
@@ -215,22 +235,26 @@ function fileKey(address) {
 }
 function sameFile(a, b) {
   if (a.url === b.url) return true;
-  if (a.kind !== 'file' || b.kind !== 'file') return false;
+  if (a.kind !== b.kind || (a.kind !== 'file' && a.kind !== 'audio')) return false;
   try { return fileKey(a.url) === fileKey(b.url); }
   catch { return false; }
 }
 async function record(tab, entry) {
-  let fresh = false;
+  let fresh = false, saved = entry;
   await updateTab(tab, entries => {
     // One entry per frame: two frames can load the same address with different Referer/Origin.
     const same = e => e.frame === entry.frame && sameFile(e, entry);
     const old = entries.find(same);
-    if (old && old.url === entry.url && Date.now() - old.at < 5000) return null;
-    fresh = !old || old.url !== entry.url;
-    return [{...old, ...entry}, ...entries.filter(e => !same(e))].slice(0, 30);
+    if (old && old.url === entry.url && Date.now() - old.at < 5000 && (!entry.size || old.size === entry.size)) return null;
+    fresh = !old || !sameFile(old, entry);
+    saved = {...old, ...entry, size: entry.size || old?.size || 0, ext: entry.ext || old?.ext || '', name: entry.name || old?.name || ''};
+    return [saved, ...entries.filter(e => !same(e))].slice(0, 30);
   });
   if (fresh && entry.kind === 'hls') inspectPlaylist(tab, entry.url).catch(() => {});
   if (fresh && entry.kind === 'dash') inspectDash(tab, entry.url).catch(() => {});
+  if (entry.kind === 'audio') {
+    chrome.tabs.sendMessage(tab, {op: 'audio', entry: saved}, {frameId: 0}).catch(() => {});
+  }
 }
 // Hide variant playlists that belong to a master playlist.
 function visible(entries) {
@@ -542,6 +566,7 @@ chrome.runtime.onInstalled.addListener(async () => {
   await chrome.contextMenus.removeAll();
   chrome.contextMenus.create({id:'parcel-link', title:'Download with Parcel', contexts:['link']});
   chrome.contextMenus.create({id:'parcel-video', title:'Download video with Parcel', contexts:['video']});
+  chrome.contextMenus.create({id:'parcel-audio', title:'Download audio with Parcel', contexts:['audio']});
   // Put the player button on tabs that were already open.
   for (const tab of await chrome.tabs.query({url:['http://*/*','https://*/*']})) {
     chrome.scripting.executeScript({target:{tabId:tab.id, allFrames:true}, files:['player.js']}).catch(() => {});
@@ -551,10 +576,11 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (tab?.incognito) return;
   let job;
   if (info.menuItemId === 'parcel-link') job = send(info.linkUrl, '', info.pageUrl, youtube(info.linkUrl));
-  else if (info.menuItemId === 'parcel-video') {
+  else if (info.menuItemId === 'parcel-video' || info.menuItemId === 'parcel-audio') {
+    const isAudio = info.menuItemId === 'parcel-audio';
     const direct = http(info.srcUrl);
     job = (direct ? contextFor(tab?.id, info.srcUrl, info.frameId) : Promise.resolve({})).then(context =>
-      send(direct ? info.srcUrl : (info.frameUrl || info.pageUrl), cleanTitle(tab?.title), info.frameUrl || info.pageUrl, true, 0, [tab?.url], context));
+      send(direct ? info.srcUrl : (info.frameUrl || info.pageUrl), cleanTitle(tab?.title), info.frameUrl || info.pageUrl, !isAudio || !direct, 0, [tab?.url], context, false, 0, isAudio));
   }
   job?.then(() => { chrome.action.setBadgeText({text:'✓', tabId:tab.id}).catch(() => {}); flyIn(tab.id, info.linkUrl ? (() => { try { return decodeURIComponent(info.linkUrl.split(/[?#]/)[0].split('/').pop()); } catch { return ''; } })() : tab.title); },
     async e => {
@@ -646,10 +672,11 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
     }
     if (msg.op === 'video') {
       const page = msg.kind === 'stream' ? framePage : topPage;
-      const title = cleanTitle(msg.title || sender.tab?.title) || 'Video';
+      let title = cleanTitle(msg.title || sender.tab?.title) || (msg.audio ? 'Audio' : 'Video');
+      if (msg.ext && /^[a-z0-9]{2,5}$/i.test(msg.ext) && !new RegExp('\\.' + msg.ext + '$', 'i').test(title)) title += '.' + msg.ext.toLowerCase();
       const frame = sender.tab ? sender.frameId : msg.frame;
       const context = msg.kind === 'stream' ? await contextFor(tabId, msg.url, frame) : {};
-      const reply = await send(msg.url, title, page, msg.resolve !== false, Number.isInteger(msg.height) ? msg.height : 0, [topPage], context);
+      const reply = await send(msg.url, title, page, msg.resolve !== false, Number.isInteger(msg.height) ? msg.height : 0, [topPage], context, false, 0, msg.audio === true);
       if (!sender.tab) flyIn(undefined, title);
       return reply;
     }

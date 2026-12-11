@@ -61,7 +61,7 @@
   try {
     if (document.documentElement) new MutationObserver(() => { domDirty = true; }).observe(document.documentElement, {childList: true, subtree: true});
   } catch {}
-  const readHidden = list => { hiddenHere = (list || []).includes(location.hostname); if (hiddenHere) { closePanel(); hideOverlay(); } };
+  const readHidden = list => { hiddenHere = (list || []).includes(location.hostname); if (hiddenHere) { closePanel(); hideOverlay(); hideAudioBar(); } };
   try {
     chrome.storage.local.get('hiddenSites').then(v => readHidden(v.hiddenSites)).catch(() => {});
     chrome.storage.onChanged.addListener((change, area) => { if (area === 'local' && change.hiddenSites) readHidden(change.hiddenSites.newValue); });
@@ -147,7 +147,7 @@
 
   function stopWatch() { if (watchTimer) { clearInterval(watchTimer); watchTimer = 0; } }
   function hideOverlay() { overlay.style.display = 'none'; if (panel.hidden) stopWatch(); }
-  function teardown() { stopWatch(); overlay.remove(); document.removeEventListener('pointermove', onMove, {passive:true}); }
+  function teardown() { stopWatch(); overlay.remove(); audioBar?.remove(); document.removeEventListener('pointermove', onMove, {passive:true}); }
   function closePanel() {
     generation++;
     panel.hidden = true;
@@ -487,6 +487,7 @@
           else choice('Best quality', () => download({url: s.url, kind: 'stream', resolve: s.kind !== 'file'}), type);
         }
         heading('Other');
+        choice('MP3 (Audio)', () => download({url: streams[0].url, kind: 'stream', resolve: true, audio: true}), 'MP3');
         choice('Find with page link', () => showPage(found.page.url));
         return;
       }
@@ -499,6 +500,7 @@
         panel.replaceChildren();
         choice('Best quality', () => download({url, height: 0, kind: 'page'}), 'Auto');
         for (const q of [1080, 720, 480]) choice('Up to ' + q + 'p', () => download({url, height: q, kind: 'page'}));
+        choice('MP3 (Audio)', () => download({url, height: 0, kind: 'page', audio: true}), 'MP3');
         const status = document.createElement('div');
         status.style.cssText = 'padding:6px 9px 4px;color:#535e59;font-size:11px;border-top:1px solid #ece6df;margin-top:3px';
         status.textContent = 'Checking exact resolutions…';
@@ -508,8 +510,13 @@
         const heights = await resolutions(url, 'page');
         if (ticket !== generation) return;
         panel.replaceChildren();
-        if (!heights.length) { note('No downloadable video found yet. Play the video for a few seconds, then try again.'); return; }
+        if (!heights.length) {
+          choice('MP3 (Audio)', () => download({url, height: 0, kind: 'page', audio: true}), 'MP3');
+          return;
+        }
         for (const h of heights) choice(h + 'p', () => download({url, height: h, kind: 'page'}));
+        heading('Audio');
+        choice('MP3 (Audio)', () => download({url, height: 0, kind: 'page', audio: true}), 'MP3');
       } catch (error) {
         if (ticket !== generation) return;
         panel.replaceChildren();
@@ -517,4 +524,132 @@
       }
     }
   });
+
+  // ---- Floating Audio / MP3 Pill (for music & BGM sites like Tunetank using detached new Audio()) ----
+  let audioBar = null, audioBtnLabel = null, currentAudio = null;
+  const dismissedAudio = new Set();
+  function hideAudioBar() { if (audioBar) audioBar.style.display = 'none'; }
+
+  function detectTrackTitle(entry) {
+    if (entry?.name) return entry.name.replace(/\.[a-z0-9]{2,5}$/i, '');
+    try {
+      const metaTitle = navigator.mediaSession?.metadata?.title?.trim();
+      const metaArtist = navigator.mediaSession?.metadata?.artist?.trim();
+      if (metaTitle) return metaArtist && !metaTitle.includes(metaArtist) ? `${metaTitle} - ${metaArtist}` : metaTitle;
+    } catch {}
+    // Check bottom sticky player bar for a track link (common on Tunetank, Uppbeat, Epidemic, etc.)
+    try {
+      for (const a of document.querySelectorAll('a[href*="/track/"], a[href*="/song/"], a[href*="/audio/"]')) {
+        const r = a.getBoundingClientRect();
+        const t = a.textContent.trim();
+        if (t && t.length <= 90 && r.height > 0 && r.top >= innerHeight - 140) return t;
+      }
+    } catch {}
+    if (/\/(track|song|music|sound|sfx|audio)\b/i.test(location.pathname)) {
+      const h1 = document.querySelector('h1')?.textContent?.trim();
+      if (h1 && h1.length <= 100) return h1;
+    }
+    return document.title || 'Audio';
+  }
+
+  function audioBottomOffset() {
+    let lift = 18;
+    try {
+      for (const x of [Math.max(20, innerWidth - 90), Math.round(innerWidth / 2)]) {
+        for (const el of document.elementsFromPoint(x, Math.max(10, innerHeight - 24))) {
+          if (el === audioBar || el === overlay) continue;
+          for (let n = el; n && n !== document.body && n !== document.documentElement; n = up(n)) {
+            const s = getComputedStyle(n);
+            if (s.position === 'fixed' || s.position === 'sticky') {
+              const r = n.getBoundingClientRect();
+              if (r.height > 0 && r.height <= 150 && r.bottom >= innerHeight - 10 && r.top > innerHeight - 170) {
+                lift = Math.max(lift, Math.round(innerHeight - r.top) + 12);
+              }
+              break;
+            }
+          }
+        }
+      }
+    } catch {}
+    return lift;
+  }
+
+  function showAudioBar(entry) {
+    if (window !== window.top || hiddenHere || profileOff || !entry?.url) return;
+    if (site && /youtube/i.test(location.hostname)) return;
+    if (dismissedAudio.has(entry.url)) return;
+    currentAudio = entry;
+    if (!audioBar) {
+      audioBar = document.createElement('div');
+      audioBar.dataset.parcel = 'audio';
+      audioBar.style.cssText = 'all:initial;position:fixed;right:18px;bottom:18px;z-index:2147483646;display:none';
+      const sh = audioBar.attachShadow({mode: 'closed'});
+      const box = document.createElement('div');
+      box.style.cssText = 'display:inline-flex;align-items:center;background:#084859;color:#fff;border:1px solid rgba(255,255,255,.22);border-radius:9px;box-shadow:0 4px 14px rgba(0,0,0,.28);font:600 13px Segoe UI,sans-serif;overflow:hidden';
+      const dl = document.createElement('button');
+      dl.type = 'button';
+      dl.style.cssText = 'display:inline-flex;align-items:center;gap:7px;background:transparent;color:#fff;border:0;padding:8px 12px;cursor:pointer;font:inherit;max-width:300px';
+      dl.onpointerenter = () => dl.style.background = '#0e596c';
+      dl.onpointerleave = () => dl.style.background = 'transparent';
+      const noteSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      noteSvg.setAttribute('viewBox', '0 0 24 24');
+      noteSvg.setAttribute('width', '15');
+      noteSvg.setAttribute('height', '15');
+      noteSvg.style.flexShrink = '0';
+      const p = document.createElementNS(noteSvg.namespaceURI, 'path');
+      p.setAttribute('fill', 'currentColor');
+      p.setAttribute('d', 'M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z');
+      noteSvg.append(p);
+      audioBtnLabel = document.createElement('span');
+      audioBtnLabel.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+      dl.append(noteSvg, audioBtnLabel);
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.textContent = '×';
+      close.title = 'Dismiss';
+      close.style.cssText = 'background:transparent;color:rgba(255,255,255,.8);border:0;border-left:1px solid rgba(255,255,255,.16);padding:8px 10px;cursor:pointer;font:600 15px/1 Segoe UI,sans-serif';
+      close.onpointerenter = () => { close.style.background = '#0e596c'; close.style.color = '#fff'; };
+      close.onpointerleave = () => { close.style.background = 'transparent'; close.style.color = 'rgba(255,255,255,.8)'; };
+      close.onclick = e => {
+        if (!e.isTrusted) return;
+        if (currentAudio?.url) dismissedAudio.add(currentAudio.url);
+        hideAudioBar();
+      };
+      dl.onclick = async e => {
+        if (!e.isTrusted || !currentAudio) return;
+        const targetEntry = currentAudio;
+        const track = detectTrackTitle(targetEntry);
+        const fmt = (targetEntry.ext || 'mp3').toUpperCase();
+        audioBtnLabel.textContent = 'Adding ' + fmt + '…';
+        try {
+          await ask({op: 'video', url: targetEntry.url, title: track, kind: 'stream', resolve: false, ext: targetEntry.ext || 'mp3', audio: true});
+          audioBtnLabel.textContent = 'Added to Parcel';
+          parcelFly(audioBar.getBoundingClientRect(), track + '.' + (targetEntry.ext || 'mp3'));
+          dismissedAudio.add(targetEntry.url);
+          setTimeout(() => { if (currentAudio?.url === targetEntry.url) hideAudioBar(); }, 1200);
+        } catch (err) {
+          audioBtnLabel.textContent = message(err);
+        }
+      };
+      box.append(dl, close);
+      sh.append(box);
+      document.documentElement.append(audioBar);
+    }
+    const fmt = (entry.ext || 'mp3').toUpperCase();
+    const track = detectTrackTitle(entry);
+    const mb = entry.size >= 1048576 ? ' · ' + (entry.size / 1048576).toFixed(1) + ' MB' : entry.size >= 10240 ? ' · ' + Math.round(entry.size / 1024) + ' KB' : '';
+    audioBtnLabel.textContent = `Download ${fmt} · ${track}${mb}`;
+    audioBar.title = `${track}.${entry.ext || 'mp3'}`;
+    audioBar.style.bottom = audioBottomOffset() + 'px';
+    if (!audioBar.isConnected) document.documentElement.append(audioBar);
+    audioBar.style.display = 'block';
+  }
+
+  if (window === window.top) {
+    try {
+      chrome.runtime.onMessage.addListener(msg => {
+        if (msg?.op === 'audio' && msg.entry) showAudioBar(msg.entry);
+      });
+    } catch {}
+  }
 })();

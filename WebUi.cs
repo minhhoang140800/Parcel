@@ -134,6 +134,7 @@ sealed partial class Parcel {
     }
     bool IsOff(string dir){ProfilePref p;return !String.IsNullOrEmpty(dir)&&prefs.Profiles!=null&&prefs.Profiles.TryGetValue(dir,out p)&&p.Off;}
     bool HiddenInAll(string dir){ProfilePref p;return !String.IsNullOrEmpty(dir)&&prefs.Profiles!=null&&prefs.Profiles.TryGetValue(dir,out p)&&p.HideInAll;}
+    static readonly System.Text.RegularExpressions.Regex AudioFileExt=new System.Text.RegularExpressions.Regex(@"\.(mp3|wav|flac|ogg|opus|m4a|aac)$",System.Text.RegularExpressions.RegexOptions.IgnoreCase);
     object JobView(Job j){
         Run r;
         active.TryGetValue(j.Id,out r);
@@ -144,10 +145,11 @@ sealed partial class Parcel {
         if(j.Status=="Complete")detail=SizeOf(j.Bytes)+(j.ElapsedSeconds>0?" · "+Duration(j.ElapsedSeconds):"");
         else if(j.Status=="Failed")detail=j.Error??"Download failed";
         else if(j.Bytes>0)detail=SizeOf(j.Bytes)+(j.Total>0?" / "+SizeOf(j.Total):"")+(r!=null&&r.Note!=null&&!String.IsNullOrEmpty(j.Kind)?" · "+r.Note:"");
-        else if(j.Status=="Downloading")detail=r!=null&&r.Note!=null?r.Note:j.Video&&helperBusy?"Waiting for video helpers":j.Video?"Finding video":"Connecting";
+        else if(j.Status=="Downloading")detail=r!=null&&r.Note!=null?r.Note:j.Video&&helperBusy?"Waiting for video helpers":j.Audio?"Finding audio":j.Video?"Finding video":"Connecting";
         else detail=j.Total>0?SizeOf(j.Total):"";
+        bool isAudio=j.Audio||AudioFileExt.IsMatch(j.Name??"");
         return new {
-            id=j.Id,name=j.Name,status=StatusKey(j),video=j.Video||j.Name.EndsWith(".mp4",StringComparison.OrdinalIgnoreCase)||j.Name.EndsWith(".webm",StringComparison.OrdinalIgnoreCase)||j.Name.EndsWith(".mkv",StringComparison.OrdinalIgnoreCase),
+            id=j.Id,name=j.Name,status=StatusKey(j),audio=isAudio,video=!isAudio&&(j.Video||j.Name.EndsWith(".mp4",StringComparison.OrdinalIgnoreCase)||j.Name.EndsWith(".webm",StringComparison.OrdinalIgnoreCase)||j.Name.EndsWith(".mkv",StringComparison.OrdinalIgnoreCase)),
             detail,pct=j.Total>0?Math.Min(100,j.Bytes*100.0/j.Total):-1,
             speed=rate>0?SizeOf(rate)+"/s":"",eta=eta>=0?Duration(eta)+" left":"",
             profile=String.IsNullOrEmpty(j.Profile)?"":j.Profile,profileName=ProfileName(j.Profile),

@@ -226,6 +226,7 @@ const svg = (d, w = 1.65) => `<svg class="icon" viewBox="0 0 24 24" fill="none" 
 const ICON = {
   file: svg('<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/>'),
   video: svg('<rect x="3" y="6" width="18" height="12" rx="2"/><path d="m10 9.5 4.5 2.5-4.5 2.5z"/>'),
+  audio: svg('<path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/>'),
   pause: svg('<path d="M9 6v12M15 6v12"/>', 2.2),
   play: svg('<path d="M8 5.5v13l10.5-6.5z"/>', 1.9),
   retry: svg('<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>', 1.9),
@@ -303,7 +304,7 @@ function rowFor(job){
   }
   const [label, icon] = STATE[job.status];
   const [actLabel, actIcon] = ACTION[job.status];
-  const key = [job.name, job.status, job.detail, job.pct, job.speed, job.eta, job.profileName, tab, selected.has(job.id), job.video, groupOf(job)].join('|');
+  const key = [job.name, job.status, job.detail, job.pct, job.speed, job.eta, job.profileName, tab, selected.has(job.id), job.video, job.audio, groupOf(job)].join('|');
   if (tr.dataset.key === key) return tr;
   tr.dataset.key = key;
   const g = groupOf(job);
@@ -312,7 +313,7 @@ function rowFor(job){
   const act = tr.querySelector('.row-action');
   act.className = 'row-action';
   act.title = actLabel; act.setAttribute('aria-label', actLabel + ' ' + job.name);
-  act.querySelector('.kind').innerHTML = job.video ? ICON.video : ICON.file;
+  act.querySelector('.kind').innerHTML = job.audio ? ICON.audio : job.video ? ICON.video : ICON.file;
   act.querySelector('.act').innerHTML = actIcon;
   tr.querySelector('.name').textContent = job.name; tr.querySelector('.name').title = job.name;
   const detail = tr.querySelector('.detail');
