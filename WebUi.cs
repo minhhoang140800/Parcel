@@ -189,7 +189,7 @@ sealed partial class Parcel {
             id=j.Id,name=j.Name,status=StatusKey(j),audio=isAudio,video=!isAudio&&(j.Video||j.Name.EndsWith(".mp4",StringComparison.OrdinalIgnoreCase)||j.Name.EndsWith(".webm",StringComparison.OrdinalIgnoreCase)||j.Name.EndsWith(".mkv",StringComparison.OrdinalIgnoreCase)),
             detail,pct=j.Total>0?Math.Min(100,j.Bytes*100.0/j.Total):-1,
             size=j.Total>0?SizeOf(j.Total):j.Status=="Complete"&&j.Bytes>0?SizeOf(j.Bytes):"",site=SiteOf(j.Page)??SiteOf(j.Url)??"",took=j.Status=="Complete"&&j.ElapsedSeconds>0?Duration(j.ElapsedSeconds):"",
-            speed=rate>0?SizeOf(rate)+"/s":"",eta=eta>=0?Duration(eta)+" left":"",
+            speed=rate>0?SizeOf(rate)+"/s":"",rate,eta=eta>=0?Duration(eta)+" left":"",
             profile=String.IsNullOrEmpty(j.Profile)?"":j.Profile,profileName=ProfileName(j.Profile),
             error=j.Error,hasPage=HttpUrl(j.Page),canRelink=String.IsNullOrEmpty(j.Kind)&&!j.Video&&j.Status!="Complete",canOpen=j.Status=="Complete"&&JobPathExists(j),hideInAll=HiddenInAll(j.Profile),queue=j.QueuePos
         };
@@ -213,7 +213,8 @@ sealed partial class Parcel {
             tabs,profiles=cards,addable=others,
             banner,bannerKind,updateMessage,offered=offeredTag,applying=applyingUpdate,
             settings=new {parallel=Parallel(),connections=AutoConnections()?0:Connections(),startup=StartupEnabled(),notify=!prefs.Quiet,minSize=prefs.MinSizeMB,theme=prefs.Theme??""},
-            dark=DarkLook(),disk=DiskView()
+            dark=DarkLook(),disk=DiskView(),
+            canPauseAll=jobs.Any(j=>j.Status=="Downloading"||j.Status=="Queued"),canResumeAll=jobs.Any(j=>j.Status=="Paused")
         }));
     }
 

@@ -56,6 +56,8 @@ jobs:
             Write-Host "Release $tag has no pre-uploaded assets yet. Running fallback CI build."
             "skip=false" >> $env:GITHUB_OUTPUT
           }
+          # gh exits 1 when the release does not exist yet; that is the normal case for a new version.
+          exit 0
 
       - name: Compile Parcel
         if: steps.check.outputs.skip != 'true'

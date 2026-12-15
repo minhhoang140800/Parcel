@@ -140,7 +140,7 @@
   button.onpointerleave = () => button.style.background = buttonBg;
   const panel = document.createElement('div');
   panel.hidden = true;
-  panel.style.cssText = `position:absolute;right:0;top:calc(100% + 5px);box-sizing:border-box;width:262px;min-width:220px;max-width:300px;max-height:min(430px,calc(100vh - 80px));overflow:auto;color-scheme:dark;background:#17181b;color:#f3f3f4;border-radius:12px;box-shadow:0 0 0 1px #2e2f34,0 14px 36px rgb(0 0 0 / .55);padding:6px;font:13px ${uiFont}`;
+  panel.style.cssText = `position:absolute;right:0;top:calc(100% + 5px);box-sizing:border-box;width:min(262px,calc(100vw - 16px));min-width:min(220px,calc(100vw - 16px));max-width:min(300px,calc(100vw - 16px));max-height:min(430px,calc(100vh - 80px));overflow:auto;color-scheme:dark;background:#17181b;color:#f3f3f4;border-radius:12px;box-shadow:0 0 0 1px #2e2f34,0 14px 36px rgb(0 0 0 / .55);padding:6px;font:13px ${uiFont}`;
   shadow.append(button, panel);
   let generation = 0;
   const cache = new Map();
@@ -485,7 +485,14 @@
   overlay.addEventListener('pointerleave', () => hide());
   let scrollFrame = 0;
   addEventListener('scroll', () => { if (!scrollFrame && overlay.style.display !== 'none') scrollFrame = requestAnimationFrame(() => { scrollFrame = 0; position(); }); }, true);
-  addEventListener('resize', position);
+  // Keeps the menu inside the window when the button sits near the left edge.
+  function fitPanel() {
+    if (panel.hidden) return;
+    panel.style.right = '0px';
+    const box = panel.getBoundingClientRect();
+    if (box.left < 8) panel.style.right = (box.left - 8) + 'px';
+  }
+  addEventListener('resize', () => { position(); fitPanel(); });
   document.addEventListener('fullscreenchange', position);
 
   const title = () => window.top === window ? document.title : '';
@@ -494,6 +501,7 @@
     if (!panel.hidden) { closePanel(); return; }
     panel.hidden = false;
     button.setAttribute('aria-expanded', 'true');
+    fitPanel();
     const ticket = ++generation;
     const target = video;
     opened = {video: target, src: target.currentSrc, page: location.href};

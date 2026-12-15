@@ -1,0 +1,67 @@
+{
+ "url": "file:///D:/AI-Maestro%20(export)/13%20-%20Parcel%20DM/.work/preview2/index.html",
+ "viewports": [
+  {
+   "name": "phone",
+   "size": "390x844",
+   "loaded": true,
+   "overflowX": 0,
+   "clipped": [],
+   "clippedN": 0,
+   "small": [],
+   "smallN": 0,
+   "errors": [],
+   "shot": "work\\page_134713\\phone_390x844.png"
+  },
+  {
+   "name": "phone-small",
+   "size": "360x640",
+   "loaded": true,
+   "overflowX": 0,
+   "clipped": [],
+   "clippedN": 0,
+   "small": [],
+   "smallN": 0,
+   "errors": [],
+   "shot": "work\\page_134713\\phone-small_360x640.png"
+  },
+  {
+   "name": "tablet",
+   "size": "820x1180",
+   "loaded": true,
+   "overflowX": 88,
+   "clipped": [],
+   "clippedN": 0,
+   "small": [],
+   "smallN": 0,
+   "errors": [],
+   "shot": "work\\page_134713\\tablet_820x1180.png"
+  },
+  {
+   "name": "desktop",
+   "size": "1280x800",
+   "loaded": true,
+   "overflowX": 0,
+   "clipped": [],
+   "clippedN": 0,
+   "small": [],
+   "smallN": 0,
+   "errors": [],
+   "shot": "work\\page_134713\\desktop_1280x800.png"
+  },
+  {
+   "name": "desktop-hd",
+   "size": "1920x1080",
+   "loaded": true,
+   "overflowX": 0,
+   "clipped": [],
+   "clippedN": 0,
+   "small": [],
+   "smallN": 0,
+   "errors": [],
+   "shot": "work\\page_134713\\desktop-hd_1920x1080.png"
+  }
+ ],
+ "contact": "work\\page_134713\\contact.png",
+ "pass": false
+}

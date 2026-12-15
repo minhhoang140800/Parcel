@@ -120,10 +120,8 @@ tr:hover td .check input,tr.sel td .check input,td .check input:focus-visible,bo
 .meta .detail.err{color:var(--err)}
 .plabel{display:inline-flex;align-items:center;gap:5px;flex:none;max-width:18ch;overflow:hidden;text-overflow:ellipsis}
 .plabel .dot{width:6px;height:6px;margin:0}
-.grip{display:none;position:absolute;left:-24px;top:50%;transform:translateY(-50%);width:16px;height:34px;place-items:center;color:var(--faint);cursor:grab;touch-action:none}
+.grip{display:none;position:absolute;left:4px;top:50%;transform:translateY(-50%);width:34px;height:34px;border-radius:8px;place-items:center;background:var(--raised2);color:var(--mute);cursor:grab;touch-action:none;z-index:1}
 tr.q:hover .grip{display:grid}
-tr.q:hover td:first-child .check{visibility:hidden}
-tr.q.sel:hover td:first-child .check{visibility:visible}
 .grip:hover{color:var(--ink)}
 tr.dragging td{background:var(--raised2)!important}
 body.drag-on,body.drag-on *{cursor:grabbing!important}
@@ -401,23 +399,18 @@ function renderSide(){
   }
   $('side-version').textContent = state.version || '';
 }
-// "7.8 MB/s" -> bytes per second, to show one total speed in the header.
-function speedBytes(text){
-  const m = /([\d.]+)\s*(B|KB|MB|GB)\/s/i.exec(text || '');
-  return m ? parseFloat(m[1]) * {B:1, KB:1024, MB:1048576, GB:1073741824}[m[2].toUpperCase()] : 0;
-}
 function fmtSpeed(n){ return n >= 1073741824 ? (n / 1073741824).toFixed(2) + ' GB/s' : n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB/s' : Math.round(n / 1024) + ' KB/s'; }
 function summary(){
   const c = s => state.jobs.filter(j => j.status === s).length;
   const parts = [['downloading',c('downloading')],['queued',c('queued')]].filter(p => p[1]).map(p => p[1] + ' ' + p[0]);
-  const total = state.jobs.reduce((a, j) => a + (j.status === 'downloading' ? speedBytes(j.speed) : 0), 0);
+  const total = state.jobs.reduce((a, j) => a + (j.status === 'downloading' ? (Number(j.rate) || 0) : 0), 0);
   $('summary').innerHTML = (parts.length ? `<span>${parts.join(' · ')}</span>` : '') + (total > 0 ? `<span class="spd num">${ICON.down}${fmtSpeed(total)}</span>` : '');
   const title = VIEWS.find(v => v[0] === view)[1];
   const prof = state.tabs.find(t => t.dir === tab);
   $('view-title').textContent = prof ? title + ' · ' + prof.name : title;
   const t = $('all-toggle');
-  const running = state.jobs.some(j => j.status === 'downloading' || j.status === 'queued');
-  const paused = state.jobs.some(j => j.status === 'paused');
+  const running = !!state.canPauseAll;
+  const paused = !!state.canResumeAll;
   t.hidden = !running && !paused;
   t.innerHTML = running ? ICON.pause + 'Pause all' : ICON.play + 'Resume all';
   t.onclick = () => send(running ? 'pauseAll' : 'resumeAll');
@@ -444,7 +437,7 @@ function rowFor(job){
     // A finished file opens with one click on its icon or name; other rows select as before.
     tr.querySelector('.file').onclick = e => {
       const j = state.jobs.find(x => x.id === job.id);
-      if (j && j.canOpen && !e.shiftKey && !e.ctrlKey){ e.stopPropagation(); send('open', {id:job.id}); }
+      if (j && j.canOpen && !e.shiftKey && !e.ctrlKey){ e.stopPropagation(); if (e.detail <= 1) send('open', {id:job.id}); }
     };
     tr.onclick = e => { if (e.target.closest('button,label')) return; toggle(job.id, e.shiftKey, e.ctrlKey); };
     tr.ondblclick = e => { if (!e.target.closest('button,label,.file')) send('open', {id:job.id}); };
@@ -496,7 +489,9 @@ function render(){
   const list = visibleJobs();
   const ids = new Set(state.jobs.map(j => j.id));
   for (const id of [...rows.keys()]) if (!ids.has(id)) { rows.get(id).remove(); rows.delete(id); }
-  for (const id of [...selected]) if (!ids.has(id)) selected.delete(id);
+  // Bulk actions only touch what is on screen: a filter, profile or search change drops hidden picks.
+  const shown = new Set(list.map(j => j.id));
+  for (const id of [...selected]) if (!shown.has(id)) { selected.delete(id); lastIndex = -1; }
   const body = $('rows');
   const wanted = [];
   const groups = [['active','Downloading'],['queue','Queue'],['recent','Recent']].map(([key, title]) => [key, title, list.filter(j => groupOf(j) === key)]).filter(g => g[2].length);
@@ -651,7 +646,8 @@ function rename(card, p){
 }
 const LINK = /(https?|s?ftp|thunder|flashget|qqdl|ed2k):\/\/|magnet:\?/i;
 function countLinks(){
-  const n = $('urls').value.split(/\r?\n/).filter(l => LINK.test(l)).length;
+  // Same reading as Parcel: one download per line, the link is the part before a tab.
+  const n = $('urls').value.split(/[\r\n]+/).map(l => l.split('\t')[0].trim()).filter(l => /^((https?|s?ftp|thunder|flashget|qqdl|ed2k):\/\/|magnet:\?)/i.test(l) || /^[a-z]:\\.+\.torrent$/i.test(l)).length;
   $('link-count').textContent = n ? n + (n === 1 ? ' link' : ' links') : '';
   $('add-submit').textContent = n > 1 ? 'Add ' + n + ' links' : 'Add';
 }
