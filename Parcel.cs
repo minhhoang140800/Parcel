@@ -12,9 +12,9 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.7.15.0")]
+[assembly: System.Reflection.AssemblyVersion("2.0.0.0")]
 [assembly: System.Reflection.AssemblyProduct("Parcel")]
-[assembly: System.Reflection.AssemblyFileVersion("1.7.15.0")]
+[assembly: System.Reflection.AssemblyFileVersion("2.0.0.0")]
 
 sealed class Job {
     public string Id {get;set;}
@@ -88,6 +88,8 @@ sealed class Prefs {
     public bool AutoDefault {get;set;}
     public long HelperChecked {get;set;}
     public bool Quiet {get;set;}
+    // Window look: "dark", "light", or empty to follow Windows.
+    public string Theme {get;set;}
     public Dictionary<string,ProfilePref> Profiles {get;set;}
     public Dictionary<string,string> Instances {get;set;}
 }
@@ -339,7 +341,7 @@ sealed partial class Parcel : Form {
         Process.Start(new ProcessStartInfo("explorer.exe",arguments){UseShellExecute=true});
     }
     Parcel(bool hidden) {
-        Text="Parcel"; BackColor=Cream; ForeColor=Teal; Font=new Font("Segoe UI",10);
+        Text="Parcel"; BackColor=Color.FromArgb(14,15,17); ForeColor=Teal; Font=new Font("Segoe UI",10);
         Size=new Size(800,540); MinimumSize=new Size(545,360); StartPosition=FormStartPosition.CenterScreen;
         Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         LoadPrefs();

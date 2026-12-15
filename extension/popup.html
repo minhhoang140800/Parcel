@@ -3,39 +3,77 @@
 <meta charset="utf-8">
 <title>Parcel</title>
 <style>
+:root{
+  color-scheme:dark;
+  --bg:#1a1b1e;
+  --ink:#f3f3f4;
+  --muted:#8a8c94;
+  --line:#24252a;
+  --border:#33343a;
+  --hover:#26272b;
+  --accent:#f97555;
+  --accent-hover:#ff8667;
+  --accent-soft:rgb(249 117 85 / .14);
+  --on-accent:#1f0d07;
+  --connected:#4cc38a;
+  --disconnected:#f06c6c;
+}
+@media(prefers-color-scheme:light){
+  :root{
+    color-scheme:light;
+    --bg:#fff;
+    --ink:#17171a;
+    --muted:#71727a;
+    --line:#ececee;
+    --border:#dcdce0;
+    --hover:#f5f5f6;
+    --accent:#f26a48;
+    --accent-hover:#e85d3b;
+    --accent-soft:rgb(242 106 72 / .14);
+  }
+}
 *{box-sizing:border-box}
-body{margin:0;width:340px;color:#203739;background:#fffcf9;font:14px Segoe UI,sans-serif}
-header{display:flex;align-items:center;gap:9px;background:#fbe3d4;padding:10px 14px;font-weight:650;font-size:17px}
+body{margin:0;width:360px;color:var(--ink);background:var(--bg);font:13px "Segoe UI Variable Text","Segoe UI",system-ui}
+header{display:flex;align-items:center;gap:10px;padding:14px 16px;border-bottom:1px solid var(--line);font-size:14px;font-weight:600}
 header span{flex:1}
-#link{font:12px Segoe UI,sans-serif;color:#5d6f70}
-#link.ok::before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:#3b8b6e;margin-right:5px}
-#link.bad::before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:#c0563f;margin-right:5px}
-main{padding:12px 14px 14px;display:grid;gap:10px}
-h2{margin:4px 0 0;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:#7a6a60}
+#link{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:500;color:var(--muted)}
+#link.ok::before,#link.bad::before{content:'';width:7px;height:7px;border-radius:50%}
+#link.ok::before{background:var(--connected)}
+#link.bad::before{background:var(--disconnected)}
+main{padding:12px 16px 16px;display:grid;gap:10px}
+h2{margin:0;font-size:11.5px;font-weight:500;color:var(--muted)}
 label{display:grid;gap:5px}
-input[type=text]{font:inherit;padding:7px 8px;border:1px solid #e7d6ca;border-radius:7px;width:100%;background:#fff}
-button{font:inherit;border:0;background:#fbe3d4;border-radius:8px;padding:6px 10px;cursor:pointer;color:#203739}
-button:hover{background:#f6cdb7}
-button.primary{background:#f39278}
-button.primary:hover{background:#ec7f62}
+input[type=text]{font:inherit;padding:7px 8px;border:1px solid var(--border);border-radius:7px;width:100%;background:var(--bg);color:var(--ink)}
+input[type=checkbox]{accent-color:var(--accent)}
+button{font:inherit;border:1px solid var(--border);background:transparent;border-radius:8px;padding:6px 10px;cursor:pointer;color:var(--ink)}
+button:hover:enabled{background:var(--hover)}
+button:disabled{opacity:.55;cursor:default}
+button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.page-actions{display:flex;gap:6px}
+.page-actions button{height:34px}
+#page{flex:1;width:100%;border-color:var(--accent);background:var(--accent);color:var(--on-accent);font-weight:600}
+#page:hover:enabled{border-color:var(--accent-hover);background:var(--accent-hover)}
 nav{display:flex;gap:6px;flex-wrap:wrap}
 .check{display:flex;gap:6px;align-items:center}
-#media{display:grid;gap:6px}
-.item{border:1px solid #f0e2d8;border-radius:9px;padding:8px 9px;display:grid;gap:6px}
+#media{display:grid;gap:8px}
+.item{border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:grid;gap:8px;overflow-wrap:anywhere}
 .item b{font-weight:600}
-.item small{color:#7a6a60;overflow-wrap:anywhere}
+.item small{color:var(--muted);font-size:12px}
 .qualities{display:flex;gap:5px;flex-wrap:wrap}
-.empty{color:#7a6a60;line-height:1.4}
-#status{overflow-wrap:anywhere;color:#084859;min-height:1em}
-details summary{cursor:pointer;color:#7a6a60;font-size:12px;text-transform:uppercase;letter-spacing:.04em;font-weight:600}
+.chip{height:26px;padding:0 9px;border-radius:7px;font-size:12px;font-weight:500}
+.chip.primary{border-color:var(--accent);background:var(--accent-soft)}
+.chip.primary:hover:enabled{background:var(--accent);color:var(--on-accent)}
+.empty{color:var(--muted);line-height:1.4}
+#status{overflow-wrap:anywhere;color:var(--ink);min-height:1em}
+details summary{cursor:pointer;color:var(--muted);font-size:12px;font-weight:500}
 details[open] summary{margin-bottom:8px}
 details .settings{display:grid;gap:9px}
 </style>
-<header><img src="icon32.png" width="26" height="26" alt=""><span>Parcel</span><small id="link">Checking…</small></header>
+<header><img src="icon32.png" width="22" height="22" alt=""><span>Parcel</span><small id="link">Checking…</small></header>
 <main>
-<h2>Media on this page</h2>
+<h2>On this page</h2>
 <div id="media"></div>
-<div style="display:flex;gap:6px"><button id="page" class="primary" style="flex:1">Download video from page</button><button id="page-audio" title="Extract MP3 audio from this page">MP3</button></div>
+<div class="page-actions"><button id="page" class="primary">Download video from page</button><button id="page-audio" title="Extract MP3 audio from this page">MP3</button></div>
 <small id="status" role="status"></small>
 <details>
 <summary>Settings</summary>

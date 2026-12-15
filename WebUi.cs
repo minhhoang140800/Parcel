@@ -91,9 +91,41 @@ sealed partial class Parcel {
         if(web!=null)return;
         BuildSurface();
     }
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd,int attr,ref int value,int size);
+    static bool SystemDark(){
+        try {using(var k=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")){var v=k==null?null:k.GetValue("AppsUseLightTheme");return v is int&&(int)v==0;}}
+        catch(Exception){return false;}
+    }
+    bool DarkLook(){return prefs.Theme=="dark"||(prefs.Theme!="light"&&SystemDark());}
+    // Title bar and the colour behind the page follow the chosen look, so there is no white flash or light frame in dark mode.
+    void ApplyLook(){
+        bool dark=DarkLook();
+        BackColor=dark?Color.FromArgb(14,15,17):Color.White;
+        if(!IsHandleCreated)return;
+        int on=dark?1:0;
+        try {if(DwmSetWindowAttribute(Handle,20,ref on,4)!=0)DwmSetWindowAttribute(Handle,19,ref on,4);}catch(Exception){}
+    }
+    object diskView;int diskAt;
+    object DiskView(){
+        int now=Environment.TickCount;
+        if(diskView!=null&&unchecked((uint)(now-diskAt))<10000)return diskView;
+        diskAt=now;diskView=ReadDisk();return diskView;
+    }
+    object ReadDisk(){
+        try {
+            string folder=DefaultFolder();
+            var root=Path.GetPathRoot(Path.GetFullPath(folder));
+            if(String.IsNullOrEmpty(root)||root.StartsWith(@"\\"))return null;
+            var d=new DriveInfo(root);
+            if(!d.IsReady)return null;
+            return new {name=root.TrimEnd('\\'),free=SizeOf(d.AvailableFreeSpace),total=SizeOf(d.TotalSize),used=d.TotalSize>0?Math.Round(100.0*(d.TotalSize-d.AvailableFreeSpace)/d.TotalSize,1):0};
+        } catch(Exception){return null;}
+    }
     void BuildSurface(){
-        Size=new Size(1000,660);MinimumSize=new Size(760,480);
-        BackColor=Color.FromArgb(255,252,249);
+        Size=new Size(1080,700);MinimumSize=new Size(820,520);
+        ApplyLook();
+        HandleCreated+=(s,e)=>ApplyLook();
+        Microsoft.Win32.SystemEvents.UserPreferenceChanged+=(s,e)=>{if(String.IsNullOrEmpty(prefs.Theme)&&IsHandleCreated){BeginInvoke((Action)(()=>{ApplyLook();dirty=true;PushState();}));}};
         web=new WebBridge(ReadResource("ui.html"),Path.Combine(Data,"webview2-data"),OnWebMessage,()=>{dirty=true;PushState();},
             e=>{Log("UI",e.ToString());if(!web.Ready)ShowWebError(e);});
         Controls.Add(web.View);
@@ -135,6 +167,11 @@ sealed partial class Parcel {
     bool IsOff(string dir){ProfilePref p;return !String.IsNullOrEmpty(dir)&&prefs.Profiles!=null&&prefs.Profiles.TryGetValue(dir,out p)&&p.Off;}
     bool HiddenInAll(string dir){ProfilePref p;return !String.IsNullOrEmpty(dir)&&prefs.Profiles!=null&&prefs.Profiles.TryGetValue(dir,out p)&&p.HideInAll;}
     static readonly System.Text.RegularExpressions.Regex AudioFileExt=new System.Text.RegularExpressions.Regex(@"\.(mp3|wav|flac|ogg|opus|m4a|aac)$",System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    static string SiteOf(string url){
+        Uri u;
+        if(String.IsNullOrEmpty(url)||!Uri.TryCreate(url,UriKind.Absolute,out u)||String.IsNullOrEmpty(u.Host))return null;
+        var h=u.Host;return h.StartsWith("www.",StringComparison.OrdinalIgnoreCase)?h.Substring(4):h;
+    }
     object JobView(Job j){
         Run r;
         active.TryGetValue(j.Id,out r);
@@ -151,6 +188,7 @@ sealed partial class Parcel {
         return new {
             id=j.Id,name=j.Name,status=StatusKey(j),audio=isAudio,video=!isAudio&&(j.Video||j.Name.EndsWith(".mp4",StringComparison.OrdinalIgnoreCase)||j.Name.EndsWith(".webm",StringComparison.OrdinalIgnoreCase)||j.Name.EndsWith(".mkv",StringComparison.OrdinalIgnoreCase)),
             detail,pct=j.Total>0?Math.Min(100,j.Bytes*100.0/j.Total):-1,
+            size=j.Total>0?SizeOf(j.Total):j.Status=="Complete"&&j.Bytes>0?SizeOf(j.Bytes):"",site=SiteOf(j.Page)??SiteOf(j.Url)??"",took=j.Status=="Complete"&&j.ElapsedSeconds>0?Duration(j.ElapsedSeconds):"",
             speed=rate>0?SizeOf(rate)+"/s":"",eta=eta>=0?Duration(eta)+" left":"",
             profile=String.IsNullOrEmpty(j.Profile)?"":j.Profile,profileName=ProfileName(j.Profile),
             error=j.Error,hasPage=HttpUrl(j.Page),canRelink=String.IsNullOrEmpty(j.Kind)&&!j.Video&&j.Status!="Complete",canOpen=j.Status=="Complete"&&JobPathExists(j),hideInAll=HiddenInAll(j.Profile),queue=j.QueuePos
@@ -174,7 +212,8 @@ sealed partial class Parcel {
             jobs=jobs.Where(j=>!IsOff(j.Profile)).Reverse().Select(JobView).ToArray(), // newest first
             tabs,profiles=cards,addable=others,
             banner,bannerKind,updateMessage,offered=offeredTag,applying=applyingUpdate,
-            settings=new {parallel=Parallel(),connections=AutoConnections()?0:Connections(),startup=StartupEnabled(),notify=!prefs.Quiet,minSize=prefs.MinSizeMB}
+            settings=new {parallel=Parallel(),connections=AutoConnections()?0:Connections(),startup=StartupEnabled(),notify=!prefs.Quiet,minSize=prefs.MinSizeMB,theme=prefs.Theme??""},
+            dark=DarkLook(),disk=DiskView()
         }));
     }
 
@@ -200,6 +239,9 @@ sealed partial class Parcel {
                 else OpenLocation(job.Path);
                 break;
             case "open":if(job!=null)OpenJob(job);break;
+            case "theme":{var t=Value(m,"value");prefs.Theme=t=="dark"||t=="light"?t:null;SavePrefs();ApplyLook();Draw();break;}
+            case "resumeAll":ResumeAll();break;
+            case "pauseAll":PauseAll();break;
             case "show":if(job!=null)OpenLocation(job.Path);break;
             case "pause":foreach(var j in group)PauseJob(j);break;
             case "resume":foreach(var j in group)ResumeJob(j);break;

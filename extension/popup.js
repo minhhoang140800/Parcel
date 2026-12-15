@@ -15,7 +15,7 @@ const time = s => s ? Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')
 function button(text, action, primary) {
   const b = document.createElement('button');
   b.textContent = text;
-  if (primary) b.className = 'primary';
+  b.className = primary ? 'chip primary' : 'chip';
   b.onclick = action;
   return b;
 }
