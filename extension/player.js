@@ -271,7 +271,8 @@
   async function sources(element) {
     const media = element.currentSrc || element.src || '';
     const direct = /^https?:\/\//i.test(media);
-    if (site) {
+    const isMessenger = /(^|\.)messenger\.com$/i.test(location.hostname) || (/facebook\.com$/i.test(location.hostname) && /^\/messages\b/i.test(location.pathname));
+    if (site && !isMessenger) {
       if (!site.page) return {page: {url: location.href}};
       const link = permalink(element);
       if (link) return {page: {url: link}};
