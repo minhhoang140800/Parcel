@@ -651,10 +651,24 @@
     return lift;
   }
 
+  // A canvas filling most of the page is a game or playable ad: its music is not something to offer.
+  function gamePage() {
+    return [...document.querySelectorAll('canvas')].some(c => {
+      const r = c.getBoundingClientRect();
+      const w = Math.min(r.right, innerWidth) - Math.max(r.left, 0), h = Math.min(r.bottom, innerHeight) - Math.max(r.top, 0);
+      return w > 0 && h > 0 && w * h > innerWidth * innerHeight * 0.4 && getComputedStyle(c).pointerEvents !== 'none';
+    });
+  }
+  function wantedAudio(entry) {
+    if (entry.rank === 'music') return true;
+    if (gamePage()) return false;
+    return entry.rank === 'long' || !!navigator.mediaSession?.metadata?.title;
+  }
+
   function showAudioBar(entry) {
     if (window !== window.top || hiddenHere || profileOff || !entry?.url) return;
     if (allowMp3) return;
-    if (dismissedAudio.has(entry.url)) return;
+    if (dismissedAudio.has(entry.url) || !wantedAudio(entry)) return;
     currentAudio = entry;
     if (!audioBar) {
       audioBar = document.createElement('div');

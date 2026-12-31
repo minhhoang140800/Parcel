@@ -73,6 +73,23 @@ const FILE_EXT = /\.(mp4|m4v|webm|mov|mkv|flv)(?:[?#]|$)/i;
 const AUDIO_EXT = /\.(mp3|wav|flac|ogg|opus|m4a|aac|weba)(?:[?#]|$)/i;
 const SKIP_HOST = /(^|\.)(googlevideo\.com|doubleclick\.net|googlesyndication\.com|imasdk\.googleapis\.com)$/i;
 
+// Which sounds deserve the floating pill and the badge. Games fetch their sounds for Web Audio (xmlhttprequest) and
+// notification chimes last a few seconds, while music plays in a media element and is long. Every sound stays in the popup.
+const MUSIC_HOST = /(^|\.)(tunetank\.com|pixabay\.com|uppbeat\.io|mixkit\.co|freesound\.org|zapsplat\.com|myinstants\.com|epidemicsound\.com|artlist\.io|bensound\.com|soundcloud\.com|bandcamp\.com|zingmp3\.vn|nhaccuatui\.com)$/i;
+const LOCAL_HOST = /^(localhost|127\.[\d.]+|10\.[\d.]+|192\.168\.[\d.]+|172\.(1[6-9]|2\d|3[01])\.[\d.]+|\[::1\]|.+\.(local|localhost))$/i;
+const MIN_SECONDS = 25;
+function audioRank(entry) {
+  let host = '';
+  try { host = new URL(entry.top || entry.document || entry.url).hostname; } catch {}
+  if (MUSIC_HOST.test(host)) return 'music';
+  if (LOCAL_HOST.test(host)) return 'quiet';
+  // Length estimated from the size at a common bitrate; the real length is not known before decoding.
+  const rate = entry.ext === 'wav' || entry.ext === 'flac' ? 120000 : 14000;
+  if (entry.size > 0 && entry.size < rate * MIN_SECONDS) return 'quiet';
+  // 'maybe': shown only when the page itself announces a track (Media Session), which games and chimes do not.
+  return entry.element && entry.size > 0 ? 'long' : 'maybe';
+}
+
 function audioExt(url, type) {
   const m = /\.(mp3|wav|flac|ogg|opus|m4a|aac|weba)(?:[?#]|$)/i.exec(url || '');
   if (m) return m[1].toLowerCase() === 'weba' ? 'webm' : m[1].toLowerCase();
@@ -207,7 +224,7 @@ chrome.webRequest.onResponseStarted.addListener(details => {
   }
   const ext = kind === 'audio' ? audioExt(url, type) : '';
   const name = dispositionName(headers['content-disposition']);
-  record(details.tabId, {url, kind, ext, name, size, type, frame: details.frameId, at: Date.now(),
+  record(details.tabId, {url, kind, ext, name, size, type, element: details.type === 'media', frame: details.frameId, at: Date.now(),
     referer: sent?.referer || '', origin: sent?.origin || '', document: details.documentUrl || ''}).catch(() => {});
 }, {urls:['http://*/*','https://*/*']}, ['responseHeaders']);
 
@@ -220,7 +237,7 @@ function updateTab(tab, change) {
     const next = change(entries);
     if (next) {
       await chrome.storage.session.set({[key]: next});
-      badge(tab, visible(next).length);
+      badge(tab, visible(next).filter(e => e.kind !== 'audio' || e.rank === 'music' || e.rank === 'long').length);
     }
   });
   mediaWrites = work;
@@ -241,18 +258,20 @@ function sameFile(a, b) {
 }
 async function record(tab, entry) {
   let fresh = false, saved = entry;
+  if (entry.kind === 'audio') entry.top = (await chrome.tabs.get(tab).catch(() => null))?.url || '';
   await updateTab(tab, entries => {
     // One entry per frame: two frames can load the same address with different Referer/Origin.
     const same = e => e.frame === entry.frame && sameFile(e, entry);
     const old = entries.find(same);
     if (old && old.url === entry.url && Date.now() - old.at < 5000 && (!entry.size || old.size === entry.size)) return null;
     fresh = !old || !sameFile(old, entry);
-    saved = {...old, ...entry, size: entry.size || old?.size || 0, ext: entry.ext || old?.ext || '', name: entry.name || old?.name || ''};
+    saved = {...old, ...entry, size: entry.size || old?.size || 0, ext: entry.ext || old?.ext || '', name: entry.name || old?.name || '', element: entry.element || old?.element || false};
+    if (saved.kind === 'audio') saved.rank = audioRank(saved);
     return [saved, ...entries.filter(e => !same(e))].slice(0, 30);
   });
   if (fresh && entry.kind === 'hls') inspectPlaylist(tab, entry.url).catch(() => {});
   if (fresh && entry.kind === 'dash') inspectDash(tab, entry.url).catch(() => {});
-  if (entry.kind === 'audio') {
+  if (entry.kind === 'audio' && saved.rank !== 'quiet') {
     chrome.tabs.sendMessage(tab, {op: 'audio', entry: saved}, {frameId: 0}).catch(() => {});
   }
 }
